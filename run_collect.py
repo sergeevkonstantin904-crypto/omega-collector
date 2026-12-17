@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""run_collect.py — точка входа omega-collector v2.
+
+Режимы:
+  --demo   : прогон по локальным фикстурам (без сети, детерминирован)
+  без флагов : живой fetch источников (SOURCE_URLS), ошибки -> health-журнал
+  --once   : одиночная итерация (для шедулера)
+
+Выход: data/records.jsonl (хеш-цепочка), data/health.jsonl,
+data/translit_pending.txt (кириллические имена без соответствия).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.request
+from datetime import datetime, timezone
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, BASE)
+
+from core import dedup, schema  # noqa: E402
+from core import health as health_mod  # noqa: E402
+from nlp import triggers  # noqa: E402
+from parsers.parsers import PARSERS, ParseError  # noqa: E402
+
+DATA_DIR = os.path.join(BASE, "data")
+RECORDS_PATH = os.path.join(DATA_DIR, "records.jsonl")
+HEALTH_PATH = os.path.join(DATA_DIR, "health.jsonl")
+TRANSLIT_PATH = os.path.join(DATA_DIR, "translit_pending.txt")
+FIXTURE_DIR = os.path.join(BASE, "fixtures")
+
+FIXTURE_SOURCE = {
+    "sportsru": "sportsru",
+    "bad_sportsru": "sportsru",
+    "bbref": "bbref",
+    "championat": "championat",
+    "sportsexpress": "sportsexpress",
+    "telegram_dup": "telegram",
+    "telegram_injury": "telegram",
+    "telegram_preview_disabled": "telegram",
+    "vtb": "vtb",
+}
+
+SOURCE_URLS = {
+    "sportsru": "https://www.sports.ru/rss/news.xml",
+    "bbref": "https://www.basketball-reference.com/",
+    "championat": "https://www.championat.com/",
+    "sportsexpress": "https://www.sport-express.ru/rss/",
+    "telegram": "https://t.me/s/omegachan",
+    "vtb": "https://vtb-league.com/news/",
+}
+
+
+def utcnow() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _absorb(rec: Dict, stats: Dict) -> None:
+    rec["text_hash"] = dedup.text_hash(rec["text"])
+    if schema.append(RECORDS_PATH, rec) == "new":
+        stats["new"] += 1
+    else:
+        stats["dup"] += 1
+
+
+def _write_translit_pending() -> None:
+    names = sorted({r["player"] for r in schema.load(RECORDS_PATH)
+                    if triggers.needs_translit(r["player"])})
+    with open(TRANSLIT_PATH, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(names) + ("\n" if names else ""))
+
+
+def run_demo(root: str = BASE) -> Dict:
+    records_path = os.path.join(root, "data", "records.jsonl")
+    health_path = os.path.join(root, "data", "health.jsonl")
+    os.makedirs(os.path.join(root, "data"), exist_ok=True)
+    stats = {"ok": 0, "new": 0, "err": 0, "dup": 0}
+    for fname in sorted(os.listdir(FIXTURE_DIR)):
+        if not fname.endswith(".html"):
+            continue
+        src = FIXTURE_SOURCE.get(fname[:-5])
+        if src is None:
+            continue
+        with open(os.path.join(FIXTURE_DIR, fname), encoding="utf-8") as fh:
+            html_text = fh.read()
+        try:
+            recs = PARSERS[src](html_text)
+        except ParseError as exc:
+            stats["err"] += 1
+            health_mod.append(health_path, {"event": "parse_error", "parser": src,
+                                            "src": fname, "detail": str(exc), "ts": ""})
+            continue
+        stats["ok"] += 1
+        for rec in recs:
+            rec2 = dict(rec)
+            rec2["text_hash"] = dedup.text_hash(rec2["text"])
+            if schema.append(records_path, rec2) == "new":
+                stats["new"] += 1
+            else:
+                stats["dup"] += 1
+    names = sorted({r["player"] for r in schema.load(records_path)
+                    if triggers.needs_translit(r["player"])})
+    with open(os.path.join(root, "data", "translit_pending.txt"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(names) + ("\n" if names else ""))
+    summary = "SUMMARY collect demo ok={0} new={1} err={2} dup={3}".format(
+        stats["ok"], stats["new"], stats["err"], stats["dup"])
+    res = dict(stats)
+    res["summary"] = summary
+    print(summary)
+    return res
+
+
+def run_live() -> Dict:
+    stats = {"ok": 0, "new": 0, "err": 0, "dup": 0}
+    for src in sorted(PARSERS):
+        try:
+            with urllib.request.urlopen(SOURCE_URLS[src], timeout=15) as resp:
+                html_text = resp.read().decode("utf-8", "replace")
+            recs = PARSERS[src](html_text)
+        except (ParseError, OSError, ValueError) as exc:
+            stats["err"] += 1
+            health_mod.append(HEALTH_PATH, {"event": "source_unavailable",
+                                            "parser": src, "detail": repr(exc)})
+            continue
+        stats["ok"] += 1
+        for rec in recs:
+            _absorb(rec, stats)
+    _write_translit_pending()
+    res = dict(stats)
+    res["summary"] = "SUMMARY collect {0} ok={1} new={2} err={3} dup={4}".format(
+        utcnow(), stats["ok"], stats["new"], stats["err"], stats["dup"])
+    print(res["summary"])
+    return res
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="run_collect")
+    ap.add_argument("--once", action="store_true", help="одиночная итерация")
+    ap.add_argument("--demo", action="store_true", help="прогон по фикстурам")
+    args = ap.parse_args(argv)
+    os.makedirs(DATA_DIR, exist_ok=True)
+    if args.demo:
+        run_demo(BASE)
+    else:
+        run_live()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
