@@ -1,0 +1,585 @@
+#!/usr/bin/env python3
+"""SMOKE-набор и контракты SC-1..SC-10 для omega-collector v2.
+
+Запуск: python tests/run_tests.py   (из корня репозитория)
+Без сети, без внешних зависимостей — только стандартная библиотека.
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, BASE)
+
+import parsers.parsers as parsers_mod  # noqa: E402
+from core import dedup, schema, tier_rules  # noqa: E402
+from core import health as health_mod  # noqa: E402
+from nlp import triggers  # noqa: E402
+from parsers.parsers import PARSERS, ParseError  # noqa: E402
+from run_collect import FIXTURE_DIR, run_demo  # noqa: E402
+
+FIXTURES = os.path.join(BASE, "fixtures")
+
+_TESTS = []
+
+
+def test(fn):
+    _TESTS.append(fn)
+    return fn
+
+
+def _rec(**kw):
+    base = {
+        "source": "sportsru", "event_type": "injury", "player": "Иван Тестов",
+        "team": "", "league": "", "ts": "2026-12-14T10:00:00Z",
+        "text": "Иван Тестов травмирован",
+    }
+    base.update(kw)
+    return base
+
+
+def _store(tmp):
+    return os.path.join(tmp, "records.jsonl")
+
+
+def _put(tmp, *recs):
+    path = _store(tmp)
+    for r in recs:
+        r.setdefault("text_hash", dedup.text_hash(r["text"]))
+        schema.append(path, r)
+    return path
+
+
+# --- dedup -----------------------------------------------------------------
+
+@test
+def test_normalize_lowercases():
+    assert dedup.normalize("ПРЕВЬЮ ОТКЛЮЧЕНО") == "превью отключено"
+
+
+@test
+def test_normalize_strips_punct():
+    assert dedup.normalize("Марк, Захаров;") == "марк захаров"
+
+
+@test
+def test_normalize_yo_to_e():
+    assert dedup.normalize("Ерёмин") == "еремин"
+
+
+@test
+def test_normalize_collapses_ws():
+    assert dedup.normalize("  a   b \n c ") == "a b c"
+
+
+@test
+def test_hash_stable():
+    assert dedup.text_hash("x") == dedup.text_hash("x")
+
+
+@test
+def test_hash_same_normalized():
+    assert dedup.text_hash("Артём Белов!") == dedup.text_hash("артем белов")
+
+
+@test
+def test_hash_diff_text():
+    assert dedup.text_hash("a") != dedup.text_hash("b")
+
+
+# --- schema ----------------------------------------------------------------
+
+@test
+def test_append_new():
+    with tempfile.TemporaryDirectory() as tmp:
+        r = _rec(); r["text_hash"] = dedup.text_hash(r["text"])
+        assert schema.append(_store(tmp), r) == "new"
+
+
+@test
+def test_append_dup():
+    with tempfile.TemporaryDirectory() as tmp:
+        r = _rec(); r["text_hash"] = dedup.text_hash(r["text"])
+        path = _store(tmp)
+        schema.append(path, r)
+        assert schema.append(path, dict(r)) == "dup"
+
+
+@test
+def test_chain_prev_genesis():
+    with tempfile.TemporaryDirectory() as tmp:
+        _put(tmp, _rec())
+        assert schema.load(_store(tmp))[0]["prev_sha"] == "GENESIS"
+
+
+@test
+def test_chain_links():
+    with tempfile.TemporaryDirectory() as tmp:
+        _put(tmp, _rec(), _rec(text="Игорь Петров травмирован", player="Игорь Петров"))
+        rows = schema.load(_store(tmp))
+        assert rows[1]["prev_sha"] == rows[0]["row_sha"]
+
+
+@test
+def test_row_sha_changes_with_prev():
+    rec = _rec()
+    payload = {k: rec[k] for k in schema.REQUIRED if k in rec}
+    payload["text_hash"] = dedup.text_hash(rec["text"])
+    a = schema.row_sha_of("GENESIS", payload)
+    b = schema.row_sha_of("deadbeef", payload)
+    assert a != b
+
+
+@test
+def test_validate_ok():
+    with tempfile.TemporaryDirectory() as tmp:
+        _put(tmp, _rec(), _rec(text="Игорь Петров травмирован", player="Игорь Петров"))
+        assert schema.validate(_store(tmp)) == []
+
+
+@test
+def test_validate_tamper_detect():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = _put(tmp, _rec(), _rec(text="Игорь Петров травмирован", player="Игорь Петров"))
+        rows = schema.load(path)
+        rows[1]["team"] = "tampered"
+        with open(path, "w", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write(json_dumps(r) + "\n")
+        errs = schema.validate(path)
+        assert any("row_sha mismatch" in e for e in errs)
+
+
+def json_dumps(d):
+    import json as _json
+    return _json.dumps(d, ensure_ascii=False, sort_keys=True)
+
+
+@test
+def test_append_rejects_bad_ts():
+    with tempfile.TemporaryDirectory() as tmp:
+        r = _rec(ts="2026-13-45T99:99:00Z"); r["text_hash"] = dedup.text_hash(r["text"])
+        try:
+            schema.append(_store(tmp), r)
+        except schema.ValidationError:
+            return
+        raise AssertionError("bad ts accepted")
+
+
+@test
+def test_append_rejects_bad_event():
+    with tempfile.TemporaryDirectory() as tmp:
+        r = _rec(event_type="martian"); r["text_hash"] = dedup.text_hash(r["text"])
+        try:
+            schema.append(_store(tmp), r)
+        except schema.ValidationError:
+            return
+        raise AssertionError("bad event accepted")
+
+
+@test
+def test_player_required():
+    with tempfile.TemporaryDirectory() as tmp:
+        r = _rec(player=""); r["text_hash"] = dedup.text_hash(r["text"])
+        try:
+            schema.append(_store(tmp), r)
+        except schema.ValidationError:
+            return
+        raise AssertionError("empty player accepted")
+
+
+@test
+def test_player_not_required_for_preview():
+    with tempfile.TemporaryDirectory() as tmp:
+        r = _rec(player="", event_type="preview_disabled", text="Превью отключено: матч отменён")
+        r["text_hash"] = dedup.text_hash(r["text"])
+        assert schema.append(_store(tmp), r) == "new"
+
+
+@test
+def test_load_empty():
+    with tempfile.TemporaryDirectory() as tmp:
+        assert schema.load(_store(tmp)) == []
+
+
+# --- tier_rules ------------------------------------------------------------
+
+@test
+def test_tier_known():
+    assert tier_rules.tier_of("sportsru") == 1
+    assert tier_rules.tier_of("telegram") == 3
+
+
+@test
+def test_tier_unknown():
+    assert tier_rules.tier_of("mars-news") == 3
+
+
+@test
+def test_resolve_single():
+    r = _rec()
+    assert tier_rules.resolve_conflicts([r]) == [r]
+
+
+@test
+def test_resolve_prefers_tier1():
+    r1 = _rec()
+    r3 = _rec(source="telegram")
+    res = tier_rules.resolve_conflicts([r3, r1])
+    assert res[0]["source"] == "sportsru"
+
+
+@test
+def test_resolve_order_kept():
+    a = _rec(player="A", text="A травмирован")
+    b = _rec(player="B", text="B травмирован", source="telegram")
+    res = tier_rules.resolve_conflicts([a, b])
+    assert [r["player"] for r in res] == ["A", "B"]
+
+
+# --- health ----------------------------------------------------------------
+
+@test
+def test_health_auto_ts():
+    with tempfile.TemporaryDirectory() as tmp:
+        p = os.path.join(tmp, "health.jsonl")
+        e = health_mod.append(p, {"event": "parse_error", "parser": "x"})
+        assert re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$", e["ts"])
+
+
+@test
+def test_health_keeps_provided_ts():
+    with tempfile.TemporaryDirectory() as tmp:
+        p = os.path.join(tmp, "health.jsonl")
+        e = health_mod.append(p, {"event": "parse_error", "parser": "x", "ts": ""}, ts="2026-01-01T00:00:00Z")
+        assert e["ts"] == "2026-01-01T00:00:00Z"
+
+
+@test
+def test_health_read_events():
+    with tempfile.TemporaryDirectory() as tmp:
+        p = os.path.join(tmp, "health.jsonl")
+        health_mod.append(p, {"event": "parse_error", "parser": "x", "ts": ""})
+        health_mod.append(p, {"event": "source_unavailable", "parser": "y"})
+        assert len(health_mod.events(p, "parse_error")) == 1
+        assert len(health_mod.read(p)) == 2
+
+
+@test
+def test_health_requires_event():
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            health_mod.append(os.path.join(tmp, "health.jsonl"), {"parser": "x"})
+        except ValueError:
+            return
+        raise AssertionError("missing event accepted")
+
+
+# --- triggers --------------------------------------------------------------
+
+@test
+def test_classify_injury_ru():
+    assert triggers.classify_event("Иван Петров травмирован") == "injury"
+    assert triggers.classify_event("Марк Захаров вне строя") == "injury"
+
+
+@test
+def test_classify_injury_en():
+    assert triggers.classify_event("Shved out with ankle injury") == "injury"
+
+
+@test
+def test_classify_roster_out_ru():
+    assert triggers.classify_event("Пётр Ковалёв остался в запасе") == "roster_out"
+
+
+@test
+def test_classify_roster_out_en():
+    assert triggers.classify_event("Smith ruled out for the season") == "roster_out"
+
+
+@test
+def test_classify_roster_in_ru():
+    assert triggers.classify_event("Сергей Гаврилов добавлен в заявку") == "roster_in"
+    assert triggers.classify_event("Никита Ерёмин вернулся в состав") == "roster_in"
+
+
+@test
+def test_classify_roster_in_en():
+    assert triggers.classify_event("Johnson listed in roster") == "roster_in"
+
+
+@test
+def test_order_not_in_roster_first():
+    assert triggers.classify_event("Артём Белов не в заявке на матч") == "roster_out"
+    assert triggers.classify_event("Алексей Смирнов не вошёл в заявку") == "roster_out"
+
+
+@test
+def test_classify_unknown():
+    assert triggers.classify_event("Обычная новость без сигналов") == "unknown"
+
+
+@test
+def test_classify_preview():
+    assert triggers.classify_event("Превью отключено: матч отменён") == "preview_disabled"
+
+
+@test
+def test_translit_lower():
+    assert triggers.translit("еремин") == "eremin"
+
+
+@test
+def test_translit_upper():
+    assert triggers.translit("ЕРЁМИН") == "EREMIN"
+
+
+@test
+def test_known_match_shved():
+    assert triggers.known_match("Швед") == "Shved"
+    assert triggers.known_match("ШВЕД") == "Shved"
+
+
+@test
+def test_needs_translit():
+    assert triggers.needs_translit("Ерёмин") is True
+    assert triggers.needs_translit("Shved") is False
+    assert triggers.needs_translit("Швед") is False
+    assert triggers.needs_translit("") is False
+
+
+@test
+def test_is_cyrillic():
+    assert triggers.is_cyrillic("Ковалёв") is True
+    assert triggers.is_cyrillic("Johnson") is False
+
+
+# --- parsers ---------------------------------------------------------------
+
+def _fix(name):
+    with open(os.path.join(FIXTURES, name), encoding="utf-8") as fh:
+        return fh.read()
+
+
+@test
+def test_parse_sportsru():
+    recs = PARSERS["sportsru"](_fix("sportsru.html"))
+    assert len(recs) == 2
+    assert recs[0]["event_type"] == "injury"
+    assert recs[1]["event_type"] == "roster_in"
+    assert recs[0]["ts"] == "2026-12-14T17:30:00Z"
+    assert recs[0]["player"] == "Артём Климченко"
+
+
+@test
+def test_parse_bbref():
+    recs = PARSERS["bbref"](_fix("bbref.html"))
+    assert len(recs) == 2
+    assert recs[0]["event_type"] == "injury"
+    assert recs[0]["player"] == "Shved"
+    assert recs[1]["event_type"] == "roster_in"
+    assert recs[0]["ts"] == "2026-12-14T00:00:00Z"
+
+
+@test
+def test_parse_championat():
+    recs = PARSERS["championat"](_fix("championat.html"))
+    assert len(recs) == 2
+    assert recs[0]["event_type"] == "roster_out"
+    assert recs[1]["event_type"] == "injury"
+    assert recs[0]["ts"] == "2026-12-14T00:00:00Z"
+
+
+@test
+def test_parse_sportsexpress():
+    recs = PARSERS["sportsexpress"](_fix("sportsexpress.html"))
+    assert len(recs) == 2
+    assert recs[0]["event_type"] == "roster_out"
+    assert recs[1]["event_type"] == "roster_in"
+
+
+@test
+def test_parse_telegram():
+    recs = PARSERS["telegram"](_fix("telegram_injury.html"))
+    assert len(recs) == 2
+    assert recs[0]["event_type"] == "injury"
+    assert recs[1]["event_type"] == "injury"
+    assert recs[1]["player"] == "Лев Орлов"
+
+
+@test
+def test_parse_vtb():
+    recs = PARSERS["vtb"](_fix("vtb.html"))
+    assert len(recs) == 3
+    assert recs[0]["event_type"] == "roster_out"
+    assert recs[1]["event_type"] == "roster_in"
+    assert recs[2]["event_type"] == "injury"
+    assert all(r["league"] == "VTB" for r in recs)
+
+
+@test
+def test_vtb_order():
+    assert triggers.classify_vtb("Виктор Лобанов не в заявке ВТБ на матч") == "roster_out"
+    assert triggers.classify_vtb("Роман Тихонов вернулся в состав ВТБ") == "roster_in"
+
+
+@test
+def test_bad_timestamp_raises():
+    try:
+        PARSERS["sportsru"](_fix("bad_sportsru.html"))
+    except ParseError:
+        return
+    raise AssertionError("bad timestamp not raised")
+
+
+@test
+def test_extract_player_samples():
+    assert parsers_mod.extract_player("Никита Ерёмин вернулся в состав") == "Никита Ерёмин"
+    assert parsers_mod.extract_player("Shved out with ankle injury") == "Shved"
+    assert parsers_mod.extract_player("Превью отключено: матч отменён") == ""
+
+
+# --- pipeline (demo) -------------------------------------------------------
+
+@test
+def test_demo_run_shape():
+    with tempfile.TemporaryDirectory() as tmp:
+        res = run_demo(tmp)
+        assert res["ok"] == 8, res
+        assert res["new"] == 15, res
+        assert res["err"] == 1, res
+        assert res["dup"] == 1, res
+
+
+@test
+def test_demo_health_parse_error():
+    with tempfile.TemporaryDirectory() as tmp:
+        run_demo(tmp)
+        hp = os.path.join(tmp, "data", "health.jsonl")
+        errs = health_mod.events(hp, "parse_error")
+        assert len(errs) == 1
+        assert errs[0]["parser"] == "sportsru"
+        assert errs[0]["src"] == "bad_sportsru.html"
+
+
+@test
+def test_demo_parse_error_not_in_store():
+    with tempfile.TemporaryDirectory() as tmp:
+        run_demo(tmp)
+        rows = schema.load(os.path.join(tmp, "data", "records.jsonl"))
+        bad = dedup.text_hash("Данил Швед травмирован на разминке")
+        assert all(r["text_hash"] != bad for r in rows)
+
+
+@test
+def test_demo_translit_pending():
+    with tempfile.TemporaryDirectory() as tmp:
+        run_demo(tmp)
+        with open(os.path.join(tmp, "data", "translit_pending.txt"), encoding="utf-8") as fh:
+            pend = fh.read().splitlines()
+        assert "Никита Ерёмин" in pend
+        assert "Артём Климченко" in pend
+        assert "Shved" not in pend
+        assert "Johnson" not in pend
+
+
+@test
+def test_demo_idempotent():
+    with tempfile.TemporaryDirectory() as tmp:
+        r1 = run_demo(tmp)
+        r2 = run_demo(tmp)
+        assert r2["new"] == 0, r2
+        assert r2["dup"] == r1["new"] + r1["dup"], r2
+        rec1 = open(os.path.join(tmp, "data", "records.jsonl"), "rb").read()
+        rec2 = open(os.path.join(tmp, "data", "records.jsonl"), "rb").read()
+        assert rec1 == rec2
+
+
+@test
+def test_demo_deterministic():
+    t1 = tempfile.mkdtemp(); t2 = tempfile.mkdtemp()
+    try:
+        run_demo(t1); run_demo(t2)
+        for name in ("records.jsonl", "health.jsonl", "translit_pending.txt"):
+            a = open(os.path.join(t1, "data", name), "rb").read()
+            b = open(os.path.join(t2, "data", name), "rb").read()
+            assert a == b, name
+    finally:
+        shutil.rmtree(t1, ignore_errors=True)
+        shutil.rmtree(t2, ignore_errors=True)
+
+
+@test
+def test_validate_store_script():
+    with tempfile.TemporaryDirectory() as tmp:
+        run_demo(tmp)
+        pr = subprocess.run([sys.executable, os.path.join(BASE, "validate_store.py"),
+                             os.path.join(tmp, "data", "records.jsonl")],
+                            capture_output=True, text=True)
+        assert pr.returncode == 0, pr.stdout + pr.stderr
+        assert "VALIDATION OK" in pr.stdout
+
+
+# --- SC-контракты ----------------------------------------------------------
+
+def run_sc():
+    checks = []
+    tmp = tempfile.mkdtemp()
+    try:
+        demo = run_demo(tmp)
+        rows = schema.load(os.path.join(tmp, "data", "records.jsonl"))
+        h = health_mod.read(os.path.join(tmp, "data", "health.jsonl"))
+        with open(os.path.join(tmp, "data", "translit_pending.txt"), encoding="utf-8") as fh:
+            pend = fh.read().splitlines()
+        bad = dedup.text_hash("Данил Швед травмирован на разминке")
+
+        checks.append(("SC-1 genesis-chain", bool(rows) and rows[0]["prev_sha"] == "GENESIS"))
+        checks.append(("SC-2 no-dup", len({(r["source"], r["text_hash"]) for r in rows}) == len(rows)))
+        checks.append(("SC-3 parse-error-not-store",
+                       all(r["text_hash"] != bad for r in rows)
+                       and any(e["event"] == "parse_error" for e in h)))
+        checks.append(("SC-4 translit-cyr-only", bool(pend) and all(triggers.is_cyrillic(x) for x in pend)))
+        checks.append(("SC-5 vtb-order", triggers.classify_vtb("не в заявке ВТБ на матч") == triggers.EVENT_ROSTER_OUT))
+        res = tier_rules.resolve_conflicts([_rec(source="telegram"), _rec()])
+        checks.append(("SC-6 tier-precedence", res[0]["source"] == "sportsru"))
+        demo2 = run_demo(tmp)
+        checks.append(("SC-7 idempotent", demo2["new"] == 0 and demo2["dup"] == demo["new"] + demo["dup"]))
+        checks.append(("SC-8 no-network-in-parsers", not any("urllib" in n for n in dir(parsers_mod))))
+        pr = subprocess.run([sys.executable, os.path.join(BASE, "validate_store.py"),
+                             os.path.join(tmp, "data", "records.jsonl")],
+                            capture_output=True, text=True)
+        checks.append(("SC-9 validator-exit-0", pr.returncode == 0 and "VALIDATION OK" in pr.stdout))
+        checks.append(("SC-10 summary-format",
+                       bool(re.match(r"SUMMARY collect \S+ ok=\d+ new=\d+ err=\d+ dup=\d+", demo["summary"]))))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return checks
+
+
+def main():
+    failed = 0
+    for fn in _TESTS:
+        try:
+            fn()
+        except Exception as exc:
+            failed += 1
+            print("FAIL {0}: {1!r}".format(fn.__name__, exc))
+    total = len(_TESTS)
+    print("COLLECTOR SMOKE: {0}/{1} (failed={2})".format(total - failed, total, failed))
+
+    checks = run_sc()
+    sc_failed = sum(0 if ok else 1 for _, ok in checks)
+    for name, ok in checks:
+        if not ok:
+            print("FAIL {0}".format(name))
+    print("SC: {0}/{1}".format(len(checks) - sc_failed, len(checks)))
+    return 1 if failed or sc_failed else 0
+
+if __name__ == "__main__":
+    sys.exit(main())
