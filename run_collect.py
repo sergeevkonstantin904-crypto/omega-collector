@@ -7,7 +7,8 @@
   --once   : одиночная итерация (для шедулера)
 
 Выход: data/records.jsonl (хеш-цепочка), data/health.jsonl,
-data/translit_pending.txt (кириллические имена без соответствия).
+data/translit_pending.txt (кириллические имена без соответствия),
+data/availability.jsonl (проекция на контракт ядра R8.4 K5.3, полная перезапись).
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import json
 import os
 import sys
 from datetime import datetime, timezone
-from typing import Dict
+from typing import Dict, List
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
@@ -24,6 +25,7 @@ sys.path.insert(0, BASE)
 from core import dedup, schema  # noqa: E402
 from core import fetch_live  # noqa: E402
 from core import health as health_mod  # noqa: E402
+from core.bridge import convert_records  # noqa: E402
 from nlp import triggers  # noqa: E402
 from parsers.parsers import PARSERS, ParseError  # noqa: E402
 
@@ -31,6 +33,7 @@ DATA_DIR = os.path.join(BASE, "data")
 RECORDS_PATH = os.path.join(DATA_DIR, "records.jsonl")
 HEALTH_PATH = os.path.join(DATA_DIR, "health.jsonl")
 TRANSLIT_PATH = os.path.join(DATA_DIR, "translit_pending.txt")
+AVAILABILITY_PATH = os.path.join(DATA_DIR, "availability.jsonl")
 FIXTURE_DIR = os.path.join(BASE, "fixtures")
 
 FIXTURE_SOURCE = {
@@ -86,8 +89,7 @@ def _absorb(rec: Dict, stats: Dict) -> None:
 
     Отбраковка (в счётчик skip, валидатор не видит):
       - event_type == 'unknown' — нет сигнала для модели;
-      - player == '' — событие нельзя атрибуцировать игроку/команде,
-        для моста в OMEGA такая запись бесполезна.
+      - player == '' — событие нельзя атрибуцировать игроку/команде.
     """
     if rec.get("event_type") == "unknown" or not rec.get("player"):
         stats["skip"] = stats.get("skip", 0) + 1
@@ -106,11 +108,30 @@ def _write_translit_pending() -> None:
         fh.write("\n".join(names) + ("\n" if names else ""))
 
 
+def _write_availability_projection(records: List[Dict], ts_collected: str,
+                                   out_path: str) -> int:
+    """Проекция хранилища на контракт ядра R8.4 (K5.3), не журнал.
+
+    Полная перезапись availability.jsonl текущим records.jsonl: порядок
+    сохранён, неконвертируемые (None) и пустые-player отфильтрованы внутри
+    convert_records. Пустой прогон -> файл существует и пуст. Хеш-цепочка
+    остаётся только на records.jsonl; validate_store.py не трогается.
+    Возвращает число записей в проекции (только для SUMMARY).
+    """
+    conv = convert_records(records, ts_collected)
+    with open(out_path, "w", encoding="utf-8") as fh:
+        for item in conv:
+            fh.write(json.dumps(item, ensure_ascii=False, sort_keys=True)
+                     + "\n")
+    return len(conv)
+
+
 def run_demo(root: str = BASE) -> Dict:
     records_path = os.path.join(root, "data", "records.jsonl")
     health_path = os.path.join(root, "data", "health.jsonl")
+    avail_path = os.path.join(root, "data", "availability.jsonl")
     os.makedirs(os.path.join(root, "data"), exist_ok=True)
-    stats = {"ok": 0, "new": 0, "err": 0, "dup": 0, "skip": 0}
+    stats = {"ok": 0, "new": 0, "err": 0, "dup": 0, "skip": 0, "avail": 0}
     for fname in sorted(os.listdir(FIXTURE_DIR)):
         if not fname.endswith(".html"):
             continue
@@ -142,8 +163,12 @@ def run_demo(root: str = BASE) -> Dict:
                     if triggers.needs_translit(r["player"])})
     with open(os.path.join(root, "data", "translit_pending.txt"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(names) + ("\n" if names else ""))
-    summary = "SUMMARY collect demo ok={0} new={1} err={2} dup={3} skip={4}".format(
-        stats["ok"], stats["new"], stats["err"], stats["dup"], stats["skip"])
+    stats["avail"] = _write_availability_projection(
+        schema.load(records_path), utcnow(), avail_path)
+    summary = ("SUMMARY collect demo ok={0} new={1} err={2} dup={3} "
+               "skip={4} avail={5}").format(
+        stats["ok"], stats["new"], stats["err"], stats["dup"],
+        stats["skip"], stats["avail"])
     res = dict(stats)
     res["summary"] = summary
     print(summary)
@@ -151,7 +176,7 @@ def run_demo(root: str = BASE) -> Dict:
 
 
 def run_live() -> Dict:
-    stats = {"ok": 0, "new": 0, "err": 0, "dup": 0, "skip": 0}
+    stats = {"ok": 0, "new": 0, "err": 0, "dup": 0, "skip": 0, "avail": 0}
     for src in sorted(PARSERS):
         try:
             html_text = fetch_live.fetch(SOURCE_URLS[src])
@@ -178,11 +203,13 @@ def run_live() -> Dict:
         for rec in recs:
             _absorb(rec, stats)
     _write_translit_pending()
+    stats["avail"] = _write_availability_projection(
+        schema.load(RECORDS_PATH), utcnow(), AVAILABILITY_PATH)
     res = dict(stats)
     res["summary"] = ("SUMMARY collect live {0} ok={1} new={2} err={3} "
-                      "dup={4} skip={5}").format(
+                      "dup={4} skip={5} avail={6}").format(
         utcnow(), stats["ok"], stats["new"], stats["err"],
-        stats["dup"], stats["skip"])
+        stats["dup"], stats["skip"], stats["avail"])
     print(res["summary"])
     return res
 
