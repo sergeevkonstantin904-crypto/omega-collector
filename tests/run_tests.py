@@ -560,6 +560,8 @@ def run_sc():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return checks
+
+
 def main():
     failed = 0
     for fn in _TESTS:
@@ -744,8 +746,86 @@ def bridge_checks():
     return total, failed
 
 
+# ============================ ATTR (K3.1-M+1: чистка атрибуции живого слоя) ============================
+def attr_checks():
+    """Регрессии на живых заголовках прогона 2026-12-18T04:50Z. (total, failed)"""
+    from parsers import parsers as pm
+    from parsers.parsers import _liveize, _make_record
+    from nlp import triggers as tg
+
+    total, failed = 0, []
+
+    def ch(name, cond):
+        nonlocal total
+        total += 1
+        if not cond:
+            failed.append(name)
+
+    # --- ATTR-1: обрезка хвостов «| N» до text_hash ---
+    ch("ATTR-1a: хвост «| N» отрезан",
+       pm.strip_tail("Кайри Ирвинг пропустит матч из-за проблем с коленом | 0")
+       == "Кайри Ирвинг пропустит матч из-за проблем с коленом")
+    ch("ATTR-1b: приклеенная чужая новость ушла вместе с хвостом",
+       pm.strip_tail("Кавай Ленард пропустит как минимум два месяца после процедуры на колене | 22 22:31 «Наполи» покупает хавбека «Коринтианса» Андре за 10 млн евро. 6 млн получит бразильский клуб, 4 млн – игрок и его агенты | 0")
+       == "Кавай Ленард пропустит как минимум два месяца после процедуры на колене")
+    ch("ATTR-1c: текст без хвоста не меняется",
+       pm.strip_tail("Артём Белов не в заявке на матч") == "Артём Белов не в заявке на матч")
+
+    # --- ATTR-2: клубы не попадают в player ---
+    ch("ATTR-2a: Кучеров извлечён у глагола, а не «Калгари» из кавычек",
+       tg.extract_player_any("Кучеров провел 1-й матч после травмы: ассист, 10 бросков против «Калгари». У него 34 очка в 27 играх в сезоне") == "Кучеров")
+    ch("ATTR-2b: цитата клуба без глагола-триггера -> пусто",
+       tg.extract_player_any("Кучеров отдыхает перед матчем против «Калгари»") == "")
+
+    # --- ATTR-3: возврат после травмы — не injury ---
+    ch("ATTR-3a: «провел 1-й матч после травмы» -> roster_in",
+       tg.refine_event(tg.EVENT_INJURY,
+                       "Кучеров провел 1-й матч после травмы: ассист, 10 бросков в сторону ворот, 2 потери и 2 перехвата за 22:56 против «Калгари»")
+       == tg.EVENT_ROSTER_IN)
+    ch("ATTR-3b: возврат + out-сигнал в одном тексте (склейка) -> unknown",
+       tg.refine_event(tg.EVENT_INJURY,
+                       "Кучеров может сыграть против «Калгари» – нападающий «Тампы» пропустил 7 матчей. Василевский не выйдет из-за травмы")
+       == tg.EVENT_UNKNOWN)
+    ch("ATTR-3c: чистое injury refine не трогает",
+       tg.refine_event(tg.EVENT_INJURY,
+                       "Артём Климченко пропустит ближайший матч из-за травмы") == tg.EVENT_INJURY)
+    ch("ATTR-3d: roster_in refine не трогает",
+       tg.refine_event(tg.EVENT_ROSTER_IN,
+                       "Роман Тихонов вернулся в состав ВТБ после травмы") == tg.EVENT_ROSTER_IN)
+
+    # --- ATTR-4: сквозная регрессия на живых заголовках прогона ---
+    rec = _liveize(_make_record(
+        "sportsru", "2026-12-17T18:34:00Z",
+        "Кайри Ирвинг пропустит матч с «Филадельфией» из-за проблем с коленом | 0"))
+    ch("ATTR-4a: Ирвинг — чистая injury, игрок извлечён, хвост отрезан",
+       rec["player"] == "Кайри Ирвинг" and rec["event_type"] == tg.EVENT_INJURY
+       and "|" not in rec["text"])
+    rec2 = _liveize(_make_record(
+        "sportsru", "2026-12-18T03:22:00Z",
+        "Кучеров провел 1-й матч после травмы: ассист, 10 бросков в сторону ворот (5 – в створ, 1 – в штангу) за 22:56 против «Калгари». У него 34 очка в 27 играх в сезоне | 1"))
+    ch("ATTR-4b: Кучеров — возврат (roster_in), не «Калгари»-injury",
+       rec2["player"] == "Кучеров" and rec2["event_type"] == tg.EVENT_ROSTER_IN)
+    rec3 = _liveize(_make_record(
+        "sportsru", "2026-12-17T20:58:00Z",
+        "Кучеров может сыграть против «Калгари» – нападающий «Тампы» пропустил 7 матчей. Василевский не выйдет из-за травмы | 3"))
+    ch("ATTR-4c: склеенный заголовок (возврат+out) -> unknown, клуб не в player",
+       rec3["event_type"] == tg.EVENT_UNKNOWN
+       and rec3["player"] not in ("Калгари", "Тампы"))
+    rec4 = _liveize(_make_record(
+        "sportsru", "2026-12-17T19:32:00Z",
+        "Кавай Ленард пропустит как минимум два месяца после процедуры на колене | 22 22:31 «Наполи» покупает хавбека «Коринтианса» Андре за 10 млн евро | 0"))
+    ch("ATTR-4d: Ленард — injury, чужой хвост отрезан",
+       rec4["player"] == "Кавай Ленард" and rec4["event_type"] == tg.EVENT_INJURY
+       and "Наполи" not in rec4["text"])
+
+    print("ATTR: {0}/{1} (failed={2})".format(
+        total - len(failed), total, len(failed)))
+    for f in failed:
+        print("FAIL " + f)
+    return total, failed
+
+
 if __name__ == "__main__":
     _p, _f = bridge_checks()
-    sys.exit(1 if _f else main())
-
-
+    _ap, _af = attr_checks()
+    sys.exit(1 if (_f or _af) else main())
