@@ -560,8 +560,6 @@ def run_sc():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return checks
-
-
 def main():
     failed = 0
     for fn in _TESTS:
@@ -581,8 +579,8 @@ def main():
     print("SC: {0}/{1}".format(len(checks) - sc_failed, len(checks)))
     return 1 if failed or sc_failed else 0
 
-if __name__ == "__main__":
-    # ============================ BRIDGE (K3.1-M: records -> контракт K5.3 ядра R8.4) ============================
+
+# ============================ BRIDGE (K3.1-M: records -> контракт K5.3 ядра R8.4) ============================
 def bridge_checks():
     """Чеки конвертера core/bridge.py. Возвращает (total, failed_list)."""
     from core.bridge import (convert_record, convert_records,
@@ -746,6 +744,8 @@ def bridge_checks():
     return total, failed
 
 
-_p, _f = bridge_checks()
+if __name__ == "__main__":
+    _p, _f = bridge_checks()
+    sys.exit(1 if _f else main())
 
-    sys.exit(main())
+
