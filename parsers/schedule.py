@@ -1,59 +1,47 @@
-"""parsers/schedule.py — парсер расписания матчей со страницы баскетбола
-Sports.ru (https://www.sports.ru/basketball/).
+"""parsers/schedule.py — источники расписания матчей НБА.
 
-Чистая функция: (html_text, year) -> list[dict-матчей]. Без сети, без времени.
+K3.4-fix4 (живой прогон 2026-12-18T07:32Z): спортивная секция «Календарь»
+на Sports.ru рендерится JavaScript-ом — в сыром HTML, который забирает
+раннер, её нет (diag: days=0 sep=0 calendar-word=0). Источник расписания
+заменён на официальный JSON НБА: data.nba.net/prod/v2/{date}/scoreboard.json.
 
-K3.4-fix (живой прогон 2026-12-18T06:58Z): реальный HTML страницы
-минифицирован — почти весь в одну строку, поэтому прежний токен-парсер
-(разбор по splitlines) возвращал 0 матчей. Теперь разбор ПОЗИЦИОННЫЙ:
-маркеры (заголовок дня, прошедший счёт, разделитель «– : –») ищутся
-регэкспами по всему тексту с \\s+ между элементами — это работает и на
-минифицированном HTML, и на многострочной фикстуре.
+Два парсера:
+  - parse_sportsru_schedule(html_text, year) — прежний HTML-парсер,
+    остаётся для фикстуры и SCH-чеков (страничная семантика разбора пар);
+  - parse_nba_scoreboard(json_text) — новый JSON-парсер: вход — текст
+    одной суточной сводки НБА, выход — те же dict-матчи
+    {match_id, home, away, kickoff, league}.
 
-Семантика:
-  - заголовок дня («суббота 19 декабря») задаёт текущую игровую дату;
-  - прошедший счёт («93 : 106») просто сдвигает курсор — пары с ним
-    в расписание не попадают;
-  - «– : –» замыкает пару: home — последний клубный токен до разделителя,
-    away — клубный токен сразу после него (учитываются и двухсловные
-    названия: «Новый Орлеан», «Голден Стэйт» через стемы CLUB_STEMS);
-  - непонятый клуб -> пара отбрасывается (точность важнее полноты).
-
-kickoff = полдень UTC игрового дня (точное время страница не отдаёт;
-окно 72ч в match_links покрывает типовые вечерние старты с запасом —
-это допущение, не факт). Год — параметр, вызывающий подставляет текущий
-UTC-год. Перезапись schedule.jsonl каждый прогон: прошедшие дни уходят сами.
+Маппинг EN->RU фиксированной таблицей (точность важнее полноты):
+неизвестный клуб -> матч отбрасывается (match_links не получит мусор).
+kickoff — точный UTC-таймстамп игры из JSON (gameTimeUtc), поэтому
+допущение «полдень» больше не нужно для этого источника.
 """
 from __future__ import annotations
 
 import html as html_mod
+import json
 import re
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
 from nlp import triggers
 
+# --- Общий инструментарий ---------------------------------------------------
+
 _MONTHS_RU = {"января": 1, "февраля": 2, "марта": 3, "апреля": 4, "мая": 5,
               "июня": 6, "июля": 7, "августа": 8, "сентября": 9,
               "октября": 10, "ноября": 11, "декабря": 12}
 
-# Заголовок дня: «суббота 19 декабря» / «пятница, 18 декабря».
-# Без якорей ^$: работает и на минифицированном HTML.
 _DAY_HEADER_RE = re.compile(
     r"(?:суббота|воскресенье|понедельник|вторник|среда|четверг|пятница)\s*,?\s*"
     r"(\d{1,2})\s+(января|февраля|марта|апреля|мая|июня|июля|августа"
     r"|сентября|октября|ноября|декабря)",
     re.IGNORECASE)
 
-# Будущий матч: «– : –» (тире/дефис/минус в любом начертании).
 _SEP_UPCOMING_RE = re.compile(r"[–—−-]\s*:\s*[–—−-]")
-# Прошедший матч: счёт «93 : 106» (а также метки времени «08:58» — вреда нет,
-# они только сдвигают курсор).
 _SEP_FINISHED_RE = re.compile(r"\d{1,3}\s*:\s*\d{1,3}")
-
-# Слова-кандидаты в клуб: кириллица + дефис, с заглавной или строчной.
 _CLUB_WORD_RE = re.compile(r"[А-ЯЁа-яё][А-ЯЁа-яё\-]*")
-# Максимальный клубный «прогон» (одиночный токен с дефисами) для consumed.
 _CLUB_RUN_RE = re.compile(r"[А-ЯЁа-яё\-]+")
 
 
@@ -70,8 +58,22 @@ def _slug(club: str) -> str:
     return re.sub(r"-+", "-", s).strip("-") or "x"
 
 
+def _kickoff_at(ts: str) -> Optional[str]:
+    """ISO-таймстамп из JSON -> 'YYYY-MM-DDTHH:MM:SSZ' (None при ошибке)."""
+    t = (ts or "").strip()
+    if not t:
+        return None
+    cand = t.replace("Z", "+0000")
+    for fmt in ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M%z"):
+        try:
+            dt = datetime.strptime(cand, fmt)
+        except ValueError:
+            continue
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return None
+
+
 def _kickoff(day: int, month: int, year: int) -> Optional[str]:
-    """Полдень UTC игрового дня; невалидная дата (31 февраля) -> None."""
     try:
         datetime(year, month, day)
     except ValueError:
@@ -80,7 +82,6 @@ def _kickoff(day: int, month: int, year: int) -> Optional[str]:
 
 
 def _stem_for(lower_text: str) -> Tuple[Optional[str], str]:
-    """Префиксный поиск стема клуба. -> (канон, стем) или (None, "")."""
     for stem in triggers._CLUB_STEM_ORDER:
         if lower_text.startswith(stem):
             return triggers.CLUB_STEMS[stem], stem
@@ -88,12 +89,6 @@ def _stem_for(lower_text: str) -> Tuple[Optional[str], str]:
 
 
 def _club_before(text: str, lo: int, hi: int) -> Optional[str]:
-    """Последний клубный токен (1-2 слова) перед разделителем.
-
-    Двухсловный кандидат («Новый Орлеан») принимается, только если
-    совпавший стем длиннее последнего слова (иначе «Юта Бруклин»
-    превратилась бы в связку двух клубов).
-    """
     chunk = text[max(lo, hi - 200):hi]
     words = _CLUB_WORD_RE.findall(chunk)
     for n in (2, 1):
@@ -106,11 +101,6 @@ def _club_before(text: str, lo: int, hi: int) -> Optional[str]:
 
 
 def _club_after(text: str, start: int) -> Tuple[Optional[str], int]:
-    """Клубный токен сразу после разделителя. -> (канон, позиция конца).
-
-    consumed = максимум из длины стема и длины максимального прогона
-    кириллицы+дефисов (чтобы «Оклахома-Сити» съедалась целиком).
-    """
     n = len(text)
     i = start
     while i < n and text[i].isspace():
@@ -129,11 +119,7 @@ def _club_after(text: str, start: int) -> Tuple[Optional[str], int]:
 
 
 def parse_sportsru_schedule(html_text: str, year: int = 2026) -> List[Dict]:
-    """Будущие матчи страницы -> список {match_id, home, away, kickoff, league}.
-
-    Позиционный разбор: маркеры по всему тексту, пары собираются курсором.
-    Выход отсортирован по (kickoff, match_id), детерминирован.
-    """
+    """Прежний HTML-парсер (фикстура + SCH-чеки). Без изменений семантики."""
     text = _plain(html_text)
     markers = []
     for m in _DAY_HEADER_RE.finditer(text):
@@ -156,13 +142,87 @@ def parse_sportsru_schedule(html_text: str, year: int = 2026) -> List[Dict]:
         if kind == "s":
             cursor = max(cursor, m.end())
             continue
-        # kind == "u": разделитель будущего матча
         home = _club_before(text, cursor, pos)
         away, end_pos = _club_after(text, m.end())
         cursor = max(cursor, end_pos)
         if cur_day is None or not home or not away or home == away:
             continue
         ko = _kickoff(cur_day[0], cur_day[1], year)
+        if not ko:
+            continue
+        mid = "nba-%s-%s-%s" % (ko[:10].replace("-", ""),
+                                _slug(home), _slug(away))
+        if mid in seen:
+            continue
+        seen.add(mid)
+        out.append({"match_id": mid, "home": home, "away": away,
+                    "kickoff": ko, "league": "NBA"})
+    out.sort(key=lambda x: (x["kickoff"], x["match_id"]))
+    return out
+
+
+# --- K3.4-fix4: JSON-парсер официальной сводки НБА ---------------------------
+
+# Фиксированный маппинг EN -> каноническое русское имя (как в CLUB_STEMS).
+# Пополняется только осознанно: неизвестный клуб -> матч отбрасывается.
+NBA_TEAM_RU = {
+    "BOS": "Бостон", "BKN": "Бруклин", "NYK": "Нью-Йорк", "PHI": "Филадельфия",
+    "TOR": "Торонто", "CHI": "Чикаго", "CLE": "Кливленд", "DET": "Детройт",
+    "IND": "Индиана", "MIL": "Милуоки", "ATL": "Атланта", "CHA": "Шарлотт",
+    "MIA": "Майами", "ORL": "Орландо", "WAS": "Вашингтон",
+    "DEN": "Денвер", "MIN": "Миннесота", "OKC": "Оклахома",
+    "POR": "Портленд", "UTA": "Юта", "GSW": "Голден Стэйт",
+    "LAC": "Клипперс", "LAL": "Лейкерс", "PHX": "Финикс", "SAC": "Сакраменто",
+    "DAL": "Даллас", "HOU": "Хьюстон", "MEM": "Мемфис",
+    "NOP": "Новый Орлеан", "SAS": "Сан-Антонио",
+}
+
+
+def parse_nba_scoreboard(json_text: str) -> List[Dict]:
+    """JSON суточной сводки НБА -> список матчей {match_id, home, away,
+    kickoff, league}.
+
+    Ожидаемая структура (data.nba.net/prod/v2/{date}/scoreboard.json):
+      {"games": [{"homeTeam": {"teamCode"/"triCode": ...},
+                  "awayTeam": {...},
+                  "startTimeUTC": "YYYY-MM-DDTHH:MM:00Z", ...}, ...]}
+
+    Приоритет имён: teamCode (городская форма: «Golden State») ->
+    triCode (трёхбуквенный: GSW) -> маппинг NBA_TEAM_RU. Неизвестный
+    клуб -> матч отбрасывается. kickoff — точный UTC-таймстамп.
+    """
+    try:
+        data = json.loads(json_text or "")
+    except (ValueError, TypeError):
+        return []
+    games = data.get("games") if isinstance(data, dict) else None
+    if not isinstance(games, list):
+        return []
+    out: List[Dict] = []
+    seen = set()
+    for g in games:
+        if not isinstance(g, dict):
+            continue
+        home_t, away_t = g.get("homeTeam"), g.get("awayTeam")
+        if not isinstance(home_t, dict) or not isinstance(away_t, dict):
+            continue
+
+        def _ru(team: Dict) -> str:
+            for key in ("teamCode", "triCode"):
+                val = team.get(key)
+                if isinstance(val, str) and val:
+                    if val.upper() in NBA_TEAM_RU:
+                        return NBA_TEAM_RU[val.upper()]
+                    # Городская форма («Golden State», «Portland») — по стему
+                    canon, _stem = _stem_for(val.lower().replace(" ", "-"))
+                    if canon:
+                        return canon
+            return ""
+
+        home, away = _ru(home_t), _ru(away_t)
+        if not home or not away or home == away:
+            continue
+        ko = _kickoff_at(g.get("startTimeUTC") or g.get("startTime"))
         if not ko:
             continue
         mid = "nba-%s-%s-%s" % (ko[:10].replace("-", ""),
