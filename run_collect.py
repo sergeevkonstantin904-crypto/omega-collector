@@ -9,6 +9,7 @@
 Выход: data/records.jsonl (хеш-цепочка), data/health.jsonl,
 data/translit_pending.txt (кириллические имена без соответствия),
 data/availability.jsonl (проекция на контракт ядра R8.4 K5.3, полная перезапись),
+data/schedule.jsonl (K3.4: расписание будущих матчей, полная перезапись),
 data/match_links.jsonl (K3.3: связка availability-записей с расписанием).
 """
 from __future__ import annotations
@@ -30,12 +31,15 @@ from core import match_links  # noqa: E402
 from core.bridge import convert_records  # noqa: E402
 from nlp import triggers  # noqa: E402
 from parsers.parsers import PARSERS, ParseError  # noqa: E402
+from parsers.schedule import parse_sportsru_schedule  # noqa: E402
 
 DATA_DIR = os.path.join(BASE, "data")
 RECORDS_PATH = os.path.join(DATA_DIR, "records.jsonl")
 HEALTH_PATH = os.path.join(DATA_DIR, "health.jsonl")
 TRANSLIT_PATH = os.path.join(DATA_DIR, "translit_pending.txt")
 AVAILABILITY_PATH = os.path.join(DATA_DIR, "availability.jsonl")
+SCHEDULE_PATH = os.path.join(DATA_DIR, "schedule.jsonl")
+SCHEDULE_URL = "https://www.sports.ru/basketball/"
 FIXTURE_DIR = os.path.join(BASE, "fixtures")
 
 FIXTURE_SOURCE = {
@@ -130,6 +134,39 @@ def _write_availability_projection(records: List[Dict], ts_collected: str,
             fh.write(json.dumps(item, ensure_ascii=False, sort_keys=True)
                      + "\n")
     return len(conv)
+
+
+def _write_schedule(matches: List[Dict]) -> None:
+    """Атомарная перезапись data/schedule.jsonl (tmp + os.replace)."""
+    tmp_path = SCHEDULE_PATH + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        for m in matches:
+            fh.write(json.dumps(m, ensure_ascii=False, sort_keys=True) + "\n")
+    os.replace(tmp_path, SCHEDULE_PATH)
+
+
+def _refresh_schedule() -> None:
+    """K3.4: fetch страницы баскетбола Sports.ru -> parse -> перезапись.
+
+    Ошибка fetch или пустой результат парсера (структура изменилась) —
+    health-запись и schedule.jsonl не трогается (связки не рвутся).
+    """
+    try:
+        html_text = fetch_live.fetch(SCHEDULE_URL)
+    except fetch_live.FetchError as exc:
+        _health_once(HEALTH_PATH, {"event": "source_unavailable",
+                                   "parser": "schedule",
+                                   "detail": "fetch: " + repr(exc)})
+        return
+    matches = parse_sportsru_schedule(
+        html_text, year=datetime.now(timezone.utc).year)
+    if not matches:
+        _health_once(HEALTH_PATH, {"event": "source_unavailable",
+                                   "parser": "schedule",
+                                   "detail": "parse: 0 schedule records"})
+        return
+    _write_schedule(matches)
+    print("SCHEDULE: matches={0}".format(len(matches)))
 
 
 def _link_and_write(avail_path: str, data_dir: str) -> None:
@@ -231,6 +268,7 @@ def run_live() -> Dict:
             continue
         for rec in recs:
             _absorb(rec, stats)
+    _refresh_schedule()
     _write_translit_pending()
     stats["avail"] = _write_availability_projection(
         schema.load(RECORDS_PATH), utcnow(), AVAILABILITY_PATH)
