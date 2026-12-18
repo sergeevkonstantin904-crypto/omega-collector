@@ -18,3 +18,4 @@
 {"detail": "sportsru: bad timestamp: '2026-13-45T99:99:00Z'", "event": "parse_error", "parser": "sportsru", "src": "bad_sportsru.html", "ts": ""}
 {"detail": "sportsru: bad timestamp: '2026-13-45T99:99:00Z'", "event": "parse_error", "parser": "sportsru", "src": "bad_sportsru.html", "ts": ""}
 {"detail": "sportsru: bad timestamp: '2026-13-45T99:99:00Z'", "event": "parse_error", "parser": "sportsru", "src": "bad_sportsru.html", "ts": ""}
+{"detail": "sportsru: bad timestamp: '2026-13-45T99:99:00Z'", "event": "parse_error", "parser": "sportsru", "src": "bad_sportsru.html", "ts": ""}
