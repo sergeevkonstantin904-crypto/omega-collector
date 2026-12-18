@@ -977,4 +977,6 @@ if __name__ == "__main__":
     _p, _f = bridge_checks()
     _ap, _af = attr_checks()
     _cp, _cf = club_checks()
-    sys.exit(1 if (_f or _af or _cf) else main())
+    _mp, _mf = ml_checks()
+    sys.exit(1 if (_f or _af or _cf or _mf) else main())
+
