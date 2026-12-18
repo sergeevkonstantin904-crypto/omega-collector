@@ -1,0 +1,17 @@
+{
+  "leagues": [{"abbreviation": "nba"}],
+  "events": [
+    {"id": "401234567", "date": "2026-12-19T00:00Z",
+     "competitions": [{"competitors": [
+        {"homeAway": "home", "team": {"abbreviation": "CHA", "displayName": "Charlotte Hornets"}},
+        {"homeAway": "away", "team": {"abbreviation": "OKC", "displayName": "Oklahoma City Thunder"}}]}]},
+    {"id": "401234568", "date": "2026-12-19T03:30Z",
+     "competitions": [{"competitors": [
+        {"homeAway": "home", "team": {"abbreviation": "MEM", "displayName": "Memphis Grizzlies"}},
+        {"homeAway": "away", "team": {"abbreviation": "HOU", "displayName": "Houston Rockets"}}]}]},
+    {"id": "401234569", "date": "2026-12-19T05:00Z",
+     "competitions": [{"competitors": [
+        {"homeAway": "home", "team": {"abbreviation": "XXX", "displayName": "Mars Martians"}},
+        {"homeAway": "away", "team": {"abbreviation": "OKC", "displayName": "Oklahoma City Thunder"}}]}]}
+  ]
+}
