@@ -825,7 +825,62 @@ def attr_checks():
     return total, failed
 
 
+# ============================ CLUB (K3.2: извлечение клуба) ============================
+def club_checks():
+    """Чеки extract_club: точность важнее полноты. Возвращает (total, failed_list)."""
+    from nlp import triggers as tg
+    from parsers.parsers import _liveize, _make_record
+    from core import schema
+    from run_collect import run_demo
+
+    total, failed = 0, []
+
+    def ch(name, cond):
+        nonlocal total
+        total += 1
+        if not cond:
+            failed.append(name)
+
+    # --- CLUB-1..4: единичные паттерны ---
+    ch("CLUB-1: роль-слово + «Тампы» -> Тампа-Бэй (соперник игнорируется)",
+       tg.extract_club("Кучеров может сыграть против «Калгари» – нападающий «Тампы» пропустил 7 матчей")
+       == "Тампа-Бэй")
+    ch("CLUB-2: соперник без роли-слова -> ''",
+       tg.extract_club("Кайри Ирвинг пропустит матч с «Филадельфией»") == "")
+    ch("CLUB-3: «вернулся в состав «Зенита»» -> Зенит",
+       tg.extract_club("Вернулся в состав «Зенита» после травмы") == "Зенит")
+    ch("CLUB-4: неизвестный клуб в кавычках -> '' (честная пустота)",
+       tg.extract_club("Форвард «Хихона» пропустит матч") == "")
+
+    # --- CLUB-5: сквозная регрессия на живых заголовках прогона ---
+    rec2 = _liveize(_make_record(
+        "sportsru", "2026-12-18T03:22:00Z",
+        "Кучеров провел 1-й матч после травмы: ассист, 10 бросков в сторону ворот (5 – в створ, 1 – в штангу) за 22:56 против «Калгари». У него 34 очка в 27 играх в сезоне | 1"))
+    ch("CLUB-5a: Кучеров — без role-паттерна клуб НЕ приписан",
+       rec2["team"] == "" and rec2["player"] == "Кучеров"
+       and rec2["event_type"] == tg.EVENT_ROSTER_IN)
+    rec3 = _liveize(_make_record(
+        "sportsru", "2026-12-17T20:58:00Z",
+        "Кучеров может сыграть против «Калгари» – нападающий «Тампы» пропустил 7 матчей. Василевский не выйдет из-за травмы | 3"))
+    ch("CLUB-5b: тамповская привязка извлечена (Тампа-Бэй)",
+       rec3["team"] == "Тампа-Бэй" and rec3["event_type"] == tg.EVENT_UNKNOWN)
+
+    # --- CLUB-6: фикстуры не сдвинуты — team пуст у всех демо-записей ---
+    with tempfile.TemporaryDirectory() as tmp:
+        run_demo(tmp)
+        rows = schema.load(os.path.join(tmp, "data", "records.jsonl"))
+        ch("CLUB-6: фикстуры не сдвинуты (team пуст у всех)",
+           all(r["team"] == "" for r in rows))
+
+    print("CLUB: {0}/{1} (failed={2})".format(
+        total - len(failed), total, len(failed)))
+    for f in failed:
+        print("FAIL " + f)
+    return total, failed
+
+
 if __name__ == "__main__":
     _p, _f = bridge_checks()
     _ap, _af = attr_checks()
-    sys.exit(1 if (_f or _af) else main())
+    _cp, _cf = club_checks()
+    sys.exit(1 if (_f or _af or _cf) else main())
