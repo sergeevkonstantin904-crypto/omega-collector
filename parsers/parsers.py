@@ -10,6 +10,13 @@
 Все записи проходят через _liveize: событие и игрок дозаполняются
 живым слоем triggers (classify_live / extract_player_any) только там,
 где основной слой вернул unknown/пустоту. Фикстуры не меняются.
+
+K3.1-M+1 (чистка атрибуции, по живому прогону 2026-12-18T04:50Z):
+  - strip_tail: хвосты «| N» (счётчик комментариев) и приклеенные чужие
+    заголовки отрезаются ДО text_hash — иначе dedup не ловит повторы
+    одной новости («| 1»/«| 4»/«| 7» проходили как разные записи);
+  - _liveize/_liveize_vtb вызывают triggers.refine_event: возврат после
+    травмы не считается недоступностью.
 """
 from __future__ import annotations
 
@@ -51,6 +58,18 @@ def _squash(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+# Хвосты лент: «| N» (счётчик комментариев) и приклеенные следом чужие
+# заголовки. Отрезаем всё от первого «| N» — ДО text_hash, иначе dedup
+# не ловит повторы одной новости («| 1»/«| 4»/«| 7» проходили как разные
+# записи — обход дедупликации, найден на живом прогоне 2026-12-18).
+_TAIL_RE = re.compile(r"\s*\|\s*\d+.*$", re.S)
+
+
+def strip_tail(text: str) -> str:
+    """Отрезает хвост «| N…»: счётчик комментариев и приклеенный контекст."""
+    return _TAIL_RE.sub("", text or "").strip()
+
+
 def _hhmm_to_ts(hhmm: str, now: datetime = None) -> str:
     """«ЧЧ:ММ» (московское время источников) -> ISO-метка UTC.
 
@@ -86,6 +105,7 @@ def _liveize(rec: Dict) -> Dict:
         rec["event_type"] = triggers.classify_live(rec["text"])
     if not rec.get("player"):
         rec["player"] = triggers.extract_player_any(rec["text"])
+    rec["event_type"] = triggers.refine_event(rec["event_type"], rec["text"])
     return rec
 
 
@@ -97,11 +117,12 @@ def _liveize_vtb(rec: Dict) -> Dict:
                              else triggers.classify_live(rec["text"]))
     if not rec.get("player"):
         rec["player"] = triggers.extract_player_any(rec["text"])
+    rec["event_type"] = triggers.refine_event(rec["event_type"], rec["text"])
     return rec
 
 
 def _make_record(source: str, ts: str, text: str, league: str = "") -> Dict:
-    text = _clean(text)
+    text = strip_tail(_clean(text))
     if not text:
         raise ParseError(f"{source}: empty text")
     if not _TS_RE.match(ts or ""):
@@ -136,7 +157,10 @@ def _parse_time_titles(plain: str, source: str) -> List[Dict]:
             continue
         if "Тур " in title or re.match(r"^\d{2}\.\d{2}\.\d{4}", title):
             continue  # строки тур-таблиц (championat)
-        out.append(_liveize(_make_record(source, _hhmm_to_ts(hhmm), title)))
+        try:
+            out.append(_liveize(_make_record(source, _hhmm_to_ts(hhmm), title)))
+        except ParseError:
+            continue
     return out
 
 
