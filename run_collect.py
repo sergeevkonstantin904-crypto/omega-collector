@@ -32,7 +32,9 @@ from core import match_links  # noqa: E402
 from core.bridge import convert_records  # noqa: E402
 from nlp import triggers  # noqa: E402
 from parsers.parsers import PARSERS, ParseError  # noqa: E402
-from parsers.schedule import parse_sportsru_schedule  # noqa: E402
+from parsers.schedule import (parse_sportsru_schedule,  # noqa: E402
+                              _DAY_HEADER_RE, _SEP_UPCOMING_RE,
+                              _SEP_FINISHED_RE)
 
 DATA_DIR = os.path.join(BASE, "data")
 RECORDS_PATH = os.path.join(DATA_DIR, "records.jsonl")
@@ -40,6 +42,7 @@ HEALTH_PATH = os.path.join(DATA_DIR, "health.jsonl")
 TRANSLIT_PATH = os.path.join(DATA_DIR, "translit_pending.txt")
 AVAILABILITY_PATH = os.path.join(DATA_DIR, "availability.jsonl")
 SCHEDULE_PATH = os.path.join(DATA_DIR, "schedule.jsonl")
+SCHEDULE_DEBUG_PATH = os.path.join(DATA_DIR, "schedule_debug.txt")
 SCHEDULE_URL = "https://www.sports.ru/basketball/"
 SCHEDULE_HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -158,13 +161,9 @@ def _write_schedule(matches: List[Dict]) -> None:
 def _decode_html(raw: bytes, charset: str = "") -> str:
     """Декодирование HTML с выбором кодировки.
 
-    K3.4-fix2 (живой прогон 2026-12-18T07:26Z): Sports.ru отдаёт страницу
-    в windows-1251, прежний decode('utf-8', errors='replace') превращал
-    кириллицу в заглушки, и парсер честно возвращал 0. Порядок:
-      1) charset из заголовка Content-Type, если указан;
-      2) utf-8;
-      3) cp1251;
-    выбор между (2) и (3) — по числу кириллических символов в результате.
+    Порядок: 1) charset из заголовка Content-Type, если указан;
+    2) utf-8; 3) cp1251. Выбор между (2) и (3) — по числу кириллических
+    символов в результате.
     """
     candidates = []
     if charset:
@@ -174,7 +173,7 @@ def _decode_html(raw: bytes, charset: str = "") -> str:
     for enc in candidates:
         try:
             text = raw.decode(enc, errors="replace")
-        except (LookupError, Exception):
+        except Exception:
             continue
         cyr = sum(1 for ch in text if "а" <= ch.lower() <= "я" or ch in "ёЁ")
         if cyr > best_cyr:
@@ -186,8 +185,7 @@ def _fetch_schedule_html() -> str:
     """Прямой fetch страницы расписания с браузерными заголовками.
 
     Не зависит от fetch_live: urllib + UA браузера + таймаут 30с.
-    Возвращает готовый декодированный текст (кодировка определяется
-    по Content-Type с fallback cp1251 — см. _decode_html).
+    Возвращает готовый декодированный текст.
     """
     req = urllib.request.Request(SCHEDULE_URL, headers=SCHEDULE_HEADERS)
     with urllib.request.urlopen(req, timeout=30) as resp:
@@ -201,11 +199,23 @@ def _fetch_schedule_html() -> str:
         return _decode_html(raw, charset)
 
 
+def _schedule_diag(html_text: str) -> str:
+    """Счётчики маркеров на декодированной странице — одна строка фактов."""
+    plain = html_text
+    days = len(_DAY_HEADER_RE.findall(plain))
+    seps = len(_SEP_UPCOMING_RE.findall(plain))
+    scores = len(_SEP_FINISHED_RE.findall(plain))
+    return ("diag days={0} sep={1} score={2} len={3} calendar-word={4}").format(
+        days, seps, scores, len(plain), int("алендарь" in plain))
+
+
 def _refresh_schedule() -> None:
     """K3.4: fetch страницы баскетбола Sports.ru -> parse -> перезапись.
 
     Любая неудача НЕ рвёт связки: health-запись + печать причины прямо
-    в лог прогона (чтобы диагноз был виден без чтения health.jsonl).
+    в лог прогона. При parse-0 декодированная страница сохраняется в
+    data/schedule_debug.txt (committed ботом) — фактический материал
+    для разбора, что реально отдаёт раннеру Sports.ru.
     """
     try:
         html_text = _fetch_schedule_html()
@@ -216,6 +226,12 @@ def _refresh_schedule() -> None:
                                    "parser": "schedule",
                                    "detail": detail})
         return
+    try:
+        with open(SCHEDULE_DEBUG_PATH, "w", encoding="utf-8") as fh:
+            fh.write(html_text)
+    except Exception:
+        pass  # debug-файл не критичен для прогона
+    print("SCHEDULE: {0}".format(_schedule_diag(html_text)))
     matches = parse_sportsru_schedule(
         html_text, year=datetime.now(timezone.utc).year)
     if not matches:
