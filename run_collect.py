@@ -119,16 +119,19 @@ def run_live() -> Dict:
     for src in sorted(PARSERS):
         try:
             html_text = fetch_live.fetch(SOURCE_URLS[src])
-            recs = PARSERS[src](html_text)
         except fetch_live.FetchError as exc:
             stats["err"] += 1
-            health_mod.append(HEALTH_PATH, {"event": "fetch_error",
-                                            "parser": src, "detail": repr(exc)})
+            health_mod.append(HEALTH_PATH, {"event": "source_unavailable",
+                                            "parser": src,
+                                            "detail": "fetch: " + repr(exc)})
             continue
+        try:
+            recs = PARSERS[src](html_text)
         except ParseError as exc:
             stats["err"] += 1
-            health_mod.append(HEALTH_PATH, {"event": "parse_error",
-                                            "parser": src, "detail": repr(exc)})
+            health_mod.append(HEALTH_PATH, {"event": "source_unavailable",
+                                            "parser": src,
+                                            "detail": "parse: " + repr(exc)})
             continue
         stats["ok"] += 1
         for rec in recs:
@@ -139,6 +142,7 @@ def run_live() -> Dict:
         utcnow(), stats["ok"], stats["new"], stats["err"], stats["dup"])
     print(res["summary"])
     return res
+
 
 
 def main(argv=None) -> int:
