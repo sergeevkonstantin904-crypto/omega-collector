@@ -6,12 +6,10 @@
 
 Двухслойная схема:
   1) класс-паттерны фикстур — детерминированный путь для SC-контрактов;
-  2) живой fallback по фактической структуре страниц: новости идут
-     строками «ЧЧ:ММ Заголовок» (sportsru, championat, sportsexpress),
-     для bbref — заголовки со ссылками в /news/, для vtb — пары
-     <time>+<a>. Дата для «ЧЧ:ММ» синтезируется из текущего UTC
-     по московскому смещению источников (+3). Фикстуры этот путь
-     не трогают — они всегда уходят в класс-паттерны.
+  2) живой fallback по фактической структуре страниц.
+Все записи проходят через _liveize: событие и игрок дозаполняются
+живым слоем triggers (classify_live / extract_player_any) только там,
+где основной слой вернул unknown/пустоту. Фикстуры не меняются.
 """
 from __future__ import annotations
 
@@ -32,8 +30,9 @@ _TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _MONTHS = {"Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
            "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12}
 
-_STOP = ("реклама", "все новости", "показать ещё", "главные новости",
-         "все статьи", "матч-центр", "меню", "подписаться", "уведомления")
+_STOP = ("реклама", "промо", "все новости", "показать ещё", "главные новости",
+         "все статьи", "матч-центр", "меню", "подписаться", "уведомления",
+         "смотреть онлайн", "прямая трансляция", "ставки", "все результаты")
 
 _TIME_TITLE = re.compile(
     r"(\d{2}:\d{2})\s+(.+?)(?=\s*\d{2}:\d{2}\s+[А-ЯЁA-Z]|\Z)", re.S)
@@ -81,6 +80,26 @@ def extract_player(text: str) -> str:
     return m.group(1).strip() if m else ""
 
 
+def _liveize(rec: Dict) -> Dict:
+    """Живой слой: дозаполняет event_type и player без сдвига контрактов."""
+    if rec.get("event_type") == triggers.EVENT_UNKNOWN:
+        rec["event_type"] = triggers.classify_live(rec["text"])
+    if not rec.get("player"):
+        rec["player"] = triggers.extract_player_any(rec["text"])
+    return rec
+
+
+def _liveize_vtb(rec: Dict) -> Dict:
+    """Как _liveize, но приоритет у ВТБ-правил («не в заявке ВТБ» и т.п.)."""
+    if rec.get("event_type") == triggers.EVENT_UNKNOWN:
+        rec["event_type"] = (triggers.classify_vtb(rec["text"])
+                             if triggers.classify_vtb(rec["text"]) != triggers.EVENT_UNKNOWN
+                             else triggers.classify_live(rec["text"]))
+    if not rec.get("player"):
+        rec["player"] = triggers.extract_player_any(rec["text"])
+    return rec
+
+
 def _make_record(source: str, ts: str, text: str, league: str = "") -> Dict:
     text = _clean(text)
     if not text:
@@ -117,7 +136,7 @@ def _parse_time_titles(plain: str, source: str) -> List[Dict]:
             continue
         if "Тур " in title or re.match(r"^\d{2}\.\d{2}\.\d{4}", title):
             continue  # строки тур-таблиц (championat)
-        out.append(_make_record(source, _hhmm_to_ts(hhmm), title))
+        out.append(_liveize(_make_record(source, _hhmm_to_ts(hhmm), title)))
     return out
 
 
@@ -137,7 +156,7 @@ def parse_sportsru(html_text: str) -> List[Dict]:
             raise ParseError("sportsru: missing time/title")
         out.append(_make_record("sportsru", tm.group(1), _clean(title.group(1))))
     if out:
-        return out
+        return [_liveize(r) for r in out]
     return _parse_time_titles(_plain(html_text), "sportsru")
 
 
@@ -164,14 +183,14 @@ def parse_bbref(html_text: str) -> List[Dict]:
             raise ParseError("bbref: missing date/text")
         out.append(_make_record("bbref", _en_date(dm.group(1).strip()), _clean(tx.group(1))))
     if out:
-        return out
+        return [_liveize(r) for r in out]
     # живой fallback: заголовки новостей со ссылками в раздел /news/
     today = datetime.now(timezone.utc).strftime("%Y-%m-%dT00:00:00Z")
     out = []
     for title in re.findall(r'<a href="[^"]*?/news/[^"]*"[^>]*>([^<]{15,200})</a>',
                             html_text or ""):
         try:
-            out.append(_make_record("bbref", today, _clean(title)))
+            out.append(_liveize(_make_record("bbref", today, _clean(title))))
         except ParseError:
             continue
     return out
@@ -200,7 +219,7 @@ def parse_championat(html_text: str) -> List[Dict]:
             continue  # строки-заголовки таблицы без новостей пропускаем
         out.append(_make_record("championat", _ru_date(dm.group(1).strip()), _clean(tx.group(1))))
     if out:
-        return out
+        return [_liveize(r) for r in out]
     return _parse_time_titles(_plain(html_text), "championat")
 
 
@@ -227,7 +246,7 @@ def parse_sportsexpress(html_text: str) -> List[Dict]:
             raise ParseError("sportsexpress: missing date/title")
         out.append(_make_record("sportsexpress", _iso_date(dm.group(1).strip()), _clean(tx.group(1))))
     if out:
-        return out
+        return [_liveize(r) for r in out]
     return _parse_time_titles(_plain(html_text), "sportsexpress")
 
 
@@ -250,7 +269,7 @@ def parse_telegram(html_text: str) -> List[Dict]:
         except ParseError:
             raise ParseError("telegram[{0}]: bad timestamp: {1!r}".format(post_id, tm.group(1)))
         out.append(_make_record("telegram", ts, _clean(tx.group(1))))
-    return out
+    return [_liveize(r) for r in out]
 
 
 # --- vtb -------------------------------------------------------------------
@@ -269,7 +288,7 @@ def parse_vtb(html_text: str) -> List[Dict]:
             raise ParseError("vtb: missing time/text")
         rec = _make_record("vtb", tm.group(1), _clean(tx.group(1)), league="VTB")
         rec["event_type"] = triggers.classify_vtb(rec["text"])
-        out.append(rec)
+        out.append(_liveize_vtb(rec))
     if out:
         return out
     # живой fallback: пары <time datetime> + следующий заголовок-ссылка
@@ -282,7 +301,7 @@ def parse_vtb(html_text: str) -> List[Dict]:
         except ParseError:
             continue
         rec["event_type"] = triggers.classify_vtb(rec["text"])
-        out.append(rec)
+        out.append(_liveize_vtb(rec))
     return out
 
 
