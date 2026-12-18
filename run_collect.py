@@ -155,15 +155,50 @@ def _write_schedule(matches: List[Dict]) -> None:
     os.replace(tmp_path, SCHEDULE_PATH)
 
 
-def _fetch_schedule_html() -> bytes:
+def _decode_html(raw: bytes, charset: str = "") -> str:
+    """Декодирование HTML с выбором кодировки.
+
+    K3.4-fix2 (живой прогон 2026-12-18T07:26Z): Sports.ru отдаёт страницу
+    в windows-1251, прежний decode('utf-8', errors='replace') превращал
+    кириллицу в заглушки, и парсер честно возвращал 0. Порядок:
+      1) charset из заголовка Content-Type, если указан;
+      2) utf-8;
+      3) cp1251;
+    выбор между (2) и (3) — по числу кириллических символов в результате.
+    """
+    candidates = []
+    if charset:
+        candidates.append(charset)
+    candidates += ["utf-8", "cp1251"]
+    best, best_cyr = "", -1
+    for enc in candidates:
+        try:
+            text = raw.decode(enc, errors="replace")
+        except (LookupError, Exception):
+            continue
+        cyr = sum(1 for ch in text if "а" <= ch.lower() <= "я" or ch in "ёЁ")
+        if cyr > best_cyr:
+            best, best_cyr = text, cyr
+    return best
+
+
+def _fetch_schedule_html() -> str:
     """Прямой fetch страницы расписания с браузерными заголовками.
 
-    Не зависит от fetch_live (его поведение для этой страницы до конца
-    не ясно): urllib + UA браузера + таймаут 30с. Ошибка — исключение.
+    Не зависит от fetch_live: urllib + UA браузера + таймаут 30с.
+    Возвращает готовый декодированный текст (кодировка определяется
+    по Content-Type с fallback cp1251 — см. _decode_html).
     """
     req = urllib.request.Request(SCHEDULE_URL, headers=SCHEDULE_HEADERS)
     with urllib.request.urlopen(req, timeout=30) as resp:
-        return resp.read()
+        raw = resp.read()
+        ctype = resp.headers.get("Content-Type", "") or ""
+        charset = ""
+        for part in ctype.split(";"):
+            part = part.strip()
+            if part.lower().startswith("charset="):
+                charset = part.split("=", 1)[1].strip('"\' ')
+        return _decode_html(raw, charset)
 
 
 def _refresh_schedule() -> None:
@@ -173,19 +208,10 @@ def _refresh_schedule() -> None:
     в лог прогона (чтобы диагноз был виден без чтения health.jsonl).
     """
     try:
-        raw = _fetch_schedule_html()
+        html_text = _fetch_schedule_html()
     except Exception as exc:
         detail = "fetch: " + repr(exc)
         print("SCHEDULE: fetch-failed ({0})".format(detail))
-        _health_once(HEALTH_PATH, {"event": "source_unavailable",
-                                   "parser": "schedule",
-                                   "detail": detail})
-        return
-    try:
-        html_text = raw.decode("utf-8", errors="replace")
-    except Exception as exc:  # декодирование не должно уронить прогон
-        detail = "decode: " + repr(exc)
-        print("SCHEDULE: decode-failed ({0})".format(detail))
         _health_once(HEALTH_PATH, {"event": "source_unavailable",
                                    "parser": "schedule",
                                    "detail": detail})
