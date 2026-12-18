@@ -582,4 +582,170 @@ def main():
     return 1 if failed or sc_failed else 0
 
 if __name__ == "__main__":
+    # ============================ BRIDGE (K3.1-M: records -> контракт K5.3 ядра R8.4) ============================
+def bridge_checks():
+    """Чеки конвертера core/bridge.py. Возвращает (total, failed_list)."""
+    from core.bridge import (convert_record, convert_records,
+                             TIER_BY_SOURCE, _OUT_KEYS)
+    import json as _json
+
+    # Константы ядра K5.3 (дословно из эталона R8.4) — для локальных проверок.
+    TIER_WEIGHT = {1: 1.0, 2: 0.7}
+    AVAIL_WEIGHT = {"out": 1.0, "doubtful": 0.7}
+
+    def _availability_features(records, home_club, away_club):
+        """Мини-ядро K5.3, дословно по семантике эталона R8.4.
+
+        Грязная запись (не dict, club не совпал, tier вне {1,2} или bool,
+        availability вне {out,doubtful}) — пропуск, не ValueError
+        (K54-AVAIL-2/3). Совпадение клуба с home ИЛИ away; клуб-с-обоими
+        засчитывается обоим (семантика эталона: ==, без elif).
+        """
+        hs, as_, hn, an = 0.0, 0.0, 0, 0
+        for rec in records or []:
+            if not isinstance(rec, dict):
+                continue
+            club = rec.get("club")
+            if club is None:
+                continue
+            if club != home_club and club != away_club:
+                continue
+            tier = rec.get("tier")
+            if isinstance(tier, bool) or not isinstance(tier, int) or tier not in TIER_WEIGHT:
+                continue
+            av = rec.get("availability")
+            if not isinstance(av, str) or av not in AVAIL_WEIGHT:
+                continue
+            w = TIER_WEIGHT[tier] * AVAIL_WEIGHT[av]
+            if club == home_club:
+                hs += w
+                hn += 1
+            if club == away_club:
+                as_ += w
+                an += 1
+        return {"home_score": hs, "away_score": as_,
+                "home_n": hn, "away_n": an, "diff": hs - as_}
+
+    total, failed = 0, []
+
+    def ch(name, cond):
+        nonlocal total
+        total += 1
+        if not cond:
+            failed.append(name)
+
+    TC = "2026-12-18T00:00:00Z"
+
+    # --- BRIDGE-E2E: референс ядра K54-AVAIL-1 сквозь конвертер ---
+    r1 = convert_record({"source": "telegram", "event_type": "injury",
+                         "player": "A", "team": "CSKA", "ts": "t",
+                         "text": "A травмирован", "text_hash": "h1"}, TC)
+    r2 = convert_record({"source": "sportsru", "event_type": "injury",
+                         "player": "B", "team": "CSKA", "ts": "t",
+                         "text": "B под вопросом", "text_hash": "h2"}, TC)
+    r3 = convert_record({"source": "vtb", "event_type": "injury",
+                         "player": "C", "team": "ZENIT", "ts": "t",
+                         "text": "C выбыл", "text_hash": "h3"}, TC)
+    af = _availability_features([r1, r2, r3], "CSKA", "ZENIT")
+    ch("BRIDGE-E2E: K54-AVAIL-1 1.49/1.0/diff 0.49 (1e-12)",
+       abs(af["home_score"] - 1.49) < 1e-12
+       and abs(af["away_score"] - 1.0) < 1e-12
+       and af["home_n"] == 2 and af["away_n"] == 1
+       and abs(af["diff"] - 0.49) < 1e-12)
+
+    # --- BRIDGE-1: репрезентативный состав records-схемы (8 записей) ---
+    # 3 injury + 2 roster_out + 2 roster_in + 1 preview_disabled = 5 конверт.
+    # Здесь сверяются инварианты конвертации, не счётчики демо.
+    _demo_records = [
+        {"source": "sportsru", "event_type": "injury", "player": "Иванов",
+         "team": "", "ts": "2026-12-01T10:00:00Z",
+         "text": "Иванов пропустит матч из-за травмы", "text_hash": "h-d1"},
+        {"source": "sportsru", "event_type": "roster_out", "player": "Петров",
+         "team": "", "ts": "2026-12-01T11:00:00Z",
+         "text": "Петров не в заявке на матч", "text_hash": "h-d2"},
+        {"source": "championat", "event_type": "roster_in", "player": "Сидоров",
+         "team": "", "ts": "2026-12-01T12:00:00Z",
+         "text": "Сидоров вернулся в состав", "text_hash": "h-d3"},
+        {"source": "sportsexpress", "event_type": "injury",
+         "player": "Кузнецов", "team": "", "ts": "2026-12-01T13:00:00Z",
+         "text": "Кузнецов травмирован, вне строя", "text_hash": "h-d4"},
+        {"source": "bbref", "event_type": "injury", "player": "Smith",
+         "team": "", "ts": "2026-12-01T14:00:00Z",
+         "text": "Smith will miss the game (out with injury)",
+         "text_hash": "h-d5"},
+        {"source": "telegram", "event_type": "preview_disabled",
+         "player": "Защитник", "team": "", "ts": "2026-12-01T15:00:00Z",
+         "text": "превью отключен", "text_hash": "h-d6"},
+        {"source": "vtb", "event_type": "roster_in", "player": "Швед",
+         "team": "", "ts": "2026-12-01T16:00:00Z",
+         "text": "Швед в заявке ВТБ", "text_hash": "h-d7"},
+        {"source": "vtb", "event_type": "roster_out", "player": "Мозговой",
+         "team": "", "ts": "2026-12-01T17:00:00Z",
+         "text": "Мозговой не в заявке ВТБ", "text_hash": "h-d8"},
+    ]
+    conv_demo = convert_records(_demo_records, TC)
+    conv_players = [c["player"] for c in conv_demo]
+    ch("BRIDGE-1: injury/roster_out конвертируются (5/8); roster_in и "
+       "preview_disabled отсутствуют; tier по TIER_BY_SOURCE",
+       len(conv_demo) == 5
+       and conv_players == ["Иванов", "Петров", "Кузнецов", "Smith", "Мозговой"]
+       and all(c["tier"] == TIER_BY_SOURCE[c["source"]] for c in conv_demo))
+
+    # --- BRIDGE-2: doubtful-маркеры ---
+    ch("BRIDGE-2: injury+«под вопросом»/questionable -> doubtful; чистая injury -> out",
+       r2["availability"] == "doubtful"
+       and r1["availability"] == "out"
+       and convert_record({"source": "bbref", "event_type": "injury",
+                           "player": "J", "ts": "t", "text": "QUESTIONABLE",
+                           "text_hash": "h4"}, TC)["availability"] == "doubtful")
+
+    # --- BRIDGE-3: неизвестный источник -> None ---
+    ch("BRIDGE-3: неизвестный источник -> None",
+       convert_record({"source": "unknown_feed", "event_type": "injury",
+                       "player": "X", "ts": "t", "text": "x",
+                       "text_hash": "hx"}, TC) is None)
+
+    # --- BRIDGE-4: детерминизм байт-в-байт ---
+    recs = [r1, r2, r3]
+    ch("BRIDGE-4: два вызова convert_records — байт-одинаковый вывод",
+       _json.dumps(convert_records(recs, TC), ensure_ascii=False, sort_keys=True)
+       == _json.dumps(convert_records(recs, TC), ensure_ascii=False, sort_keys=True))
+
+    # --- BRIDGE-5: пустой player -> ValueError; в convert_records — пропуск ---
+    guard = False
+    try:
+        convert_record({"source": "vtb", "event_type": "injury", "player": "",
+                        "ts": "t", "text": "x", "text_hash": "h"}, TC)
+    except ValueError:
+        guard = True
+    ch("BRIDGE-5: пустой player -> ValueError; в convert_records запись пропускается",
+       guard and convert_records([{"source": "vtb", "event_type": "injury",
+                                   "player": "", "ts": "t", "text": "x",
+                                   "text_hash": "h"}], TC) == [])
+
+    # --- BRIDGE-6: пустой вход -> [] ---
+    ch("BRIDGE-6: пустой вход -> []",
+       convert_records([], TC) == [])
+
+    # --- BRIDGE-KEYS: порядок ключей фиксированный ---
+    conv = convert_records(recs, TC)
+    ch("BRIDGE-KEYS: порядок ключей фиксированный (_OUT_KEYS)",
+       all(list(c.keys()) == list(_OUT_KEYS) for c in conv))
+
+    # --- BRIDGE-7: выход чист по типам ядра — ядро не пропустит по типу ---
+    ch("BRIDGE-7: tier int (не bool) в {1,2}; availability в {out,doubtful}",
+       all(isinstance(c["tier"], int) and not isinstance(c["tier"], bool)
+           and c["tier"] in TIER_WEIGHT
+           and c["availability"] in AVAIL_WEIGHT
+           for c in conv_demo + conv))
+
+    print("BRIDGE: {0}/{1} (failed={2})".format(
+        total - len(failed), total, len(failed)))
+    for f in failed:
+        print("FAIL " + f)
+    return total, failed
+
+
+_p, _f = bridge_checks()
+
     sys.exit(main())
