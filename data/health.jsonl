@@ -8,3 +8,4 @@
 {"detail": "sportsru: bad timestamp: '2026-13-45T99:99:00Z'", "event": "parse_error", "parser": "sportsru", "src": "bad_sportsru.html", "ts": ""}
 {"detail": "empty: parser returned 0 records", "event": "source_unavailable", "parser": "telegram", "ts": "2026-12-18T03:30:13Z"}
 {"detail": "empty: parser returned 0 records", "event": "source_unavailable", "parser": "vtb", "ts": "2026-12-18T03:30:14Z"}
+{"detail": "parse: 0 schedule records", "event": "source_unavailable", "parser": "schedule", "ts": "2026-12-18T06:58:37Z"}
