@@ -978,10 +978,10 @@ def ml_checks():
     return total, failed
 
 
-# ============================ SCH (K3.4: парсер расписаний) ============================
+# ============================ SCH (K3.4: парсеры расписаний) ============================
 def sch_checks():
-    """Чеки parsers/schedule.py на фикстуре реального дампа. (total, failed)"""
-    from parsers.schedule import parse_sportsru_schedule
+    """Чеки парсеров расписаний: HTML-фикстура + ESPN-JSON. (total, failed)"""
+    from parsers.schedule import parse_sportsru_schedule, parse_nba_scoreboard
     from core import match_links as ml
     import json as _j
 
@@ -1033,6 +1033,17 @@ def sch_checks():
     ch("SCH-8: запись Оклахома от 18.12 связалась с матчем Шарлотт-Оклахома (side=away)",
        len(links) == 1 and links[0]["side"] == "away"
        and links[0]["match_id"].startswith("nba-20261219"))
+
+    # --- SCH-9/10: ESPN-JSON парсер ---
+    espn = parse_nba_scoreboard(_fix("espn_scoreboard.json"))
+    ch("SCH-9: ESPN-фикстура -> 2 матча, Шарлотт/Оклахома 19.12 00:00 UTC, Мемфис/Хьюстон",
+       len(espn) == 2
+       and any(m["home"] == "Шарлотт" and m["away"] == "Оклахома"
+               and m["kickoff"] == "2026-12-19T00:00:00Z"
+               and m["league"] == "NBA" for m in espn)
+       and any(m["home"] == "Мемфис" and m["away"] == "Хьюстон" for m in espn))
+    ch("SCH-10: ESPN с неизвестным кодом (XXX) — матч отброшен",
+       all("Марсиане" not in (m["home"], m["away"]) for m in espn))
 
     print("SCH: {0}/{1} (failed={2})".format(
         total - len(failed), total, len(failed)))
