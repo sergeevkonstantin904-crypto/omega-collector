@@ -46,17 +46,39 @@ FIXTURE_SOURCE = {
 }
 
 SOURCE_URLS = {
-    "sportsru": "https://www.sports.ru/rss/news.xml",
+    "sportsru": "https://www.sports.ru/news/",
     "bbref": "https://www.basketball-reference.com/",
     "championat": "https://www.championat.com/",
-    "sportsexpress": "https://www.sport-express.ru/rss/",
-    "telegram": "https://t.me/s/omegachan",
-    "vtb": "https://vtb-league.com/news/",
+    "sportsexpress": "https://www.sport-express.ru/news/",
+    "telegram": "https://t.me/s/vtbleague",
+    "vtb": "https://vtb-league.com/",
 }
 
 
 def utcnow() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _health_once(entry: Dict) -> None:
+    """Пишет событие в health-журнал, только если точно такое ещё не записано.
+
+    Без этого демо-ошибки размножаются на каждом прогоне: health растёт
+    без ограничений. Ключ сравнения — (event, parser, detail), без ts.
+    """
+    key = (entry.get("event"), entry.get("parser"), entry.get("detail"))
+    try:
+        with open(HEALTH_PATH, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    old = json.loads(line)
+                except Exception:
+                    continue
+                if (old.get("event"), old.get("parser"),
+                        old.get("detail")) == key:
+                    return
+    except FileNotFoundError:
+        pass
+    health_mod.append(HEALTH_PATH, entry)
 
 
 def _absorb(rec: Dict, stats: Dict) -> None:
@@ -91,8 +113,8 @@ def run_demo(root: str = BASE) -> Dict:
             recs = PARSERS[src](html_text)
         except ParseError as exc:
             stats["err"] += 1
-            health_mod.append(health_path, {"event": "parse_error", "parser": src,
-                                            "src": fname, "detail": str(exc), "ts": ""})
+            _health_once({"event": "parse_error", "parser": src,
+                          "src": fname, "detail": str(exc), "ts": ""})
             continue
         stats["ok"] += 1
         for rec in recs:
@@ -121,17 +143,17 @@ def run_live() -> Dict:
             html_text = fetch_live.fetch(SOURCE_URLS[src])
         except fetch_live.FetchError as exc:
             stats["err"] += 1
-            health_mod.append(HEALTH_PATH, {"event": "source_unavailable",
-                                            "parser": src,
-                                            "detail": "fetch: " + repr(exc)})
+            _health_once({"event": "source_unavailable",
+                          "parser": src,
+                          "detail": "fetch: " + repr(exc)})
             continue
         try:
             recs = PARSERS[src](html_text)
         except ParseError as exc:
             stats["err"] += 1
-            health_mod.append(HEALTH_PATH, {"event": "source_unavailable",
-                                            "parser": src,
-                                            "detail": "parse: " + repr(exc)})
+            _health_once({"event": "source_unavailable",
+                          "parser": src,
+                          "detail": "parse: " + repr(exc)})
             continue
         stats["ok"] += 1
         for rec in recs:
@@ -142,7 +164,6 @@ def run_live() -> Dict:
         utcnow(), stats["ok"], stats["new"], stats["err"], stats["dup"])
     print(res["summary"])
     return res
-
 
 
 def main(argv=None) -> int:
