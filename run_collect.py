@@ -84,11 +84,12 @@ def _health_once(path: str, entry: Dict) -> None:
 def _absorb(rec: Dict, stats: Dict) -> None:
     """Кладёт запись в хранилище или отбраковывает её.
 
-    Отбраковка: неклассифицированные события (event_type == 'unknown')
-    в хранилище не идут — валидатор их не принимает, а для модели
-    они не несут сигнала. Счётчик stats['skip'] делает это видимым.
+    Отбраковка (в счётчик skip, валидатор не видит):
+      - event_type == 'unknown' — нет сигнала для модели;
+      - player == '' — событие нельзя атрибуцировать игроку/команде,
+        для моста в OMEGA такая запись бесполезна.
     """
-    if rec.get("event_type") == "unknown":
+    if rec.get("event_type") == "unknown" or not rec.get("player"):
         stats["skip"] = stats.get("skip", 0) + 1
         return
     rec["text_hash"] = dedup.text_hash(rec["text"])
@@ -129,10 +130,10 @@ def run_demo(root: str = BASE) -> Dict:
         stats["ok"] += 1
         for rec in recs:
             rec2 = dict(rec)
-            rec2["text_hash"] = dedup.text_hash(rec2["text"])
-            if rec2.get("event_type") == "unknown":
+            if rec2.get("event_type") == "unknown" or not rec2.get("player"):
                 stats["skip"] += 1
                 continue
+            rec2["text_hash"] = dedup.text_hash(rec2["text"])
             if schema.append(records_path, rec2) == "new":
                 stats["new"] += 1
             else:
