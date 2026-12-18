@@ -156,6 +156,10 @@ def run_live() -> Dict:
                           "detail": "parse: " + repr(exc)})
             continue
         stats["ok"] += 1
+        if not recs:
+            _health_once({"event": "source_unavailable", "parser": src,
+                          "detail": "empty: parser returned 0 records"})
+            continue
         for rec in recs:
             _absorb(rec, stats)
     _write_translit_pending()
