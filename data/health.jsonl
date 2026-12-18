@@ -6,3 +6,5 @@
 {"detail": "empty: parser returned 0 records", "event": "source_unavailable", "parser": "championat", "ts": "2026-12-18T03:08:11Z"}
 {"detail": "fetch: FetchError('fetch failed: https://www.sport-express.ru/news/: HTTP Error 403: Forbidden')", "event": "source_unavailable", "parser": "sportsexpress", "ts": "2026-12-18T03:08:15Z"}
 {"detail": "sportsru: bad timestamp: '2026-13-45T99:99:00Z'", "event": "parse_error", "parser": "sportsru", "src": "bad_sportsru.html", "ts": ""}
+{"detail": "empty: parser returned 0 records", "event": "source_unavailable", "parser": "telegram", "ts": "2026-12-18T03:30:13Z"}
+{"detail": "empty: parser returned 0 records", "event": "source_unavailable", "parser": "vtb", "ts": "2026-12-18T03:30:14Z"}
