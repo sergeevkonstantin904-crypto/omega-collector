@@ -26,3 +26,6 @@
 {"detail": "sportsru: bad timestamp: '2026-13-45T99:99:00Z'", "event": "parse_error", "parser": "sportsru", "src": "bad_sportsru.html", "ts": ""}
 {"detail": "sportsru: bad timestamp: '2026-13-45T99:99:00Z'", "event": "parse_error", "parser": "sportsru", "src": "bad_sportsru.html", "ts": ""}
 {"detail": "sportsru: bad timestamp: '2026-13-45T99:99:00Z'", "event": "parse_error", "parser": "sportsru", "src": "bad_sportsru.html", "ts": ""}
+{"detail": "fetch: FetchError('fetch failed: https://www.sport-express.ru/rss/: HTTP Error 403: Forbidden')", "event": "source_unavailable", "parser": "sportsexpress", "ts": "2026-12-18T02:36:19Z"}
+{"detail": "fetch: FetchError('fetch failed: https://www.sports.ru/rss/news.xml: HTTP Error 404: Not Found')", "event": "source_unavailable", "parser": "sportsru", "ts": "2026-12-18T02:36:24Z"}
+{"detail": "fetch: FetchError('fetch failed: https://vtb-league.com/news/: HTTP Error 404: Not Found')", "event": "source_unavailable", "parser": "vtb", "ts": "2026-12-18T02:36:29Z"}
