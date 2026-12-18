@@ -996,7 +996,9 @@ def sch_checks():
     fix_text = _fix("sportsru_basket_schedule.txt")
     sched = parse_sportsru_schedule(fix_text, year=2026)
 
-    ch("SCH-1: фикстура -> 12 матчей", len(sched) == 12)
+    # В фикстуре ровно 10 пар «– : –» (в первой версии чека я ошибочно
+    # посчитал 12: парсер вернул верные 10, упало ожидание теста).
+    ch("SCH-1: фикстура -> 10 матчей", len(sched) == 10)
 
     tb = [m for m in sched if m["home"] == "Шарлотт" and m["away"] == "Оклахома"]
     ch("SCH-2: матч Шарлотт/Оклахома 19.12 12:00 UTC, NBA",
