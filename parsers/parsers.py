@@ -7,16 +7,12 @@
 Двухслойная схема:
   1) класс-паттерны фикстур — детерминированный путь для SC-контрактов;
   2) живой fallback по фактической структуре страниц.
-Все записи проходят через _liveize: событие и игрок дозаполняются
-живым слоем triggers (classify_live / extract_player_any) только там,
-где основной слой вернул unknown/пустоту. Фикстуры не меняются.
+Все записи проходят через _liveize: событие, игрок и клуб дозаполняются
+живым слоем triggers (classify_live / extract_player_any / extract_club)
+только там, где основной слой вернул unknown/пустоту. Фикстуры не меняются.
 
-K3.1-M+1 (чистка атрибуции, по живому прогону 2026-12-18T04:50Z):
-  - strip_tail: хвосты «| N» (счётчик комментариев) и приклеенные чужие
-    заголовки отрезаются ДО text_hash — иначе dedup не ловит повторы
-    одной новости («| 1»/«| 4»/«| 7» проходили как разные записи);
-  - _liveize/_liveize_vtb вызывают triggers.refine_event: возврат после
-    травмы не считается недоступностью.
+K3.1-M+1: strip_tail (хвосты «| N» до text_hash), refine_event.
+K3.2: _liveize заполняет team через extract_club (точность важнее полноты).
 """
 from __future__ import annotations
 
@@ -100,11 +96,13 @@ def extract_player(text: str) -> str:
 
 
 def _liveize(rec: Dict) -> Dict:
-    """Живой слой: дозаполняет event_type и player без сдвига контрактов."""
+    """Живой слой: дозаполняет event_type, player и team без сдвига контрактов."""
     if rec.get("event_type") == triggers.EVENT_UNKNOWN:
         rec["event_type"] = triggers.classify_live(rec["text"])
     if not rec.get("player"):
         rec["player"] = triggers.extract_player_any(rec["text"])
+    if not rec.get("team"):
+        rec["team"] = triggers.extract_club(rec["text"])
     rec["event_type"] = triggers.refine_event(rec["event_type"], rec["text"])
     return rec
 
@@ -117,6 +115,8 @@ def _liveize_vtb(rec: Dict) -> Dict:
                              else triggers.classify_live(rec["text"]))
     if not rec.get("player"):
         rec["player"] = triggers.extract_player_any(rec["text"])
+    if not rec.get("team"):
+        rec["team"] = triggers.extract_club(rec["text"])
     rec["event_type"] = triggers.refine_event(rec["event_type"], rec["text"])
     return rec
 
