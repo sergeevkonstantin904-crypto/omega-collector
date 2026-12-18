@@ -89,9 +89,13 @@ def _absorb(rec: Dict, stats: Dict) -> None:
 
     Отбраковка (в счётчик skip, валидатор не видит):
       - event_type == 'unknown' — нет сигнала для модели;
-      - player == '' — событие нельзя атрибуцировать игроку/команде.
+      - player == '' — событие нельзя атрибуцировать игроку/команде,
+        КРОМЕ preview_disabled: контракт схемы разрешает пустой player
+        для превью (test_player_not_required_for_preview), такую запись
+        отбраковывать нельзя.
     """
-    if rec.get("event_type") == "unknown" or not rec.get("player"):
+    et = rec.get("event_type")
+    if et == "unknown" or (not rec.get("player") and et != "preview_disabled"):
         stats["skip"] = stats.get("skip", 0) + 1
         return
     rec["text_hash"] = dedup.text_hash(rec["text"])
@@ -151,7 +155,9 @@ def run_demo(root: str = BASE) -> Dict:
         stats["ok"] += 1
         for rec in recs:
             rec2 = dict(rec)
-            if rec2.get("event_type") == "unknown" or not rec2.get("player"):
+            et = rec2.get("event_type")
+            if et == "unknown" or (not rec2.get("player")
+                                   and et != "preview_disabled"):
                 stats["skip"] += 1
                 continue
             rec2["text_hash"] = dedup.text_hash(rec2["text"])
