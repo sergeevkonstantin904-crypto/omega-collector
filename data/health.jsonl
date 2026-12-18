@@ -9,3 +9,4 @@
 {"detail": "empty: parser returned 0 records", "event": "source_unavailable", "parser": "telegram", "ts": "2026-12-18T03:30:13Z"}
 {"detail": "empty: parser returned 0 records", "event": "source_unavailable", "parser": "vtb", "ts": "2026-12-18T03:30:14Z"}
 {"detail": "parse: 0 schedule records", "event": "source_unavailable", "parser": "schedule", "ts": "2026-12-18T06:58:37Z"}
+{"detail": "schedule: no data in window (2026-12-18: fetch URLError(SSLCertVerificationError(1, \"[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: Hostname mismatch, certificate is not valid for 'data.nba.net'. (_ssl.c:1018)\")); 2026-12-19: fetch URLError(SSLCertVerificationError(1, \"[SSL: CERTIFICATE", "event": "source_unavailable", "parser": "schedule", "ts": "2026-12-18T07:38:07Z"}
