@@ -8,7 +8,8 @@
 
 Выход: data/records.jsonl (хеш-цепочка), data/health.jsonl,
 data/translit_pending.txt (кириллические имена без соответствия),
-data/availability.jsonl (проекция на контракт ядра R8.4 K5.3, полная перезапись).
+data/availability.jsonl (проекция на контракт ядра R8.4 K5.3, полная перезапись),
+data/match_links.jsonl (K3.3: связка availability-записей с расписанием).
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ sys.path.insert(0, BASE)
 from core import dedup, schema  # noqa: E402
 from core import fetch_live  # noqa: E402
 from core import health as health_mod  # noqa: E402
+from core import match_links  # noqa: E402
 from core.bridge import convert_records  # noqa: E402
 from nlp import triggers  # noqa: E402
 from parsers.parsers import PARSERS, ParseError  # noqa: E402
@@ -130,6 +132,26 @@ def _write_availability_projection(records: List[Dict], ts_collected: str,
     return len(conv)
 
 
+def _link_and_write(avail_path: str, data_dir: str) -> None:
+    """K3.3: связка availability-записей с расписанием матчей.
+
+    Пустое/отсутствующее расписание — не ошибка: links пуст,
+    match_links.jsonl перезаписывается пустым (атомарно).
+    """
+    schedule_path = os.path.join(data_dir, "schedule.jsonl")
+    links_path = os.path.join(data_dir, "match_links.jsonl")
+    sched = match_links.load_schedule(schedule_path)
+    avail_rows = []
+    if os.path.exists(avail_path):
+        with open(avail_path, encoding="utf-8") as fh:
+            avail_rows = [json.loads(line) for line in fh if line.strip()]
+    links = match_links.link_records(avail_rows, sched)
+    match_links.write_links(links_path, links)
+    st = match_links.armed_stats(links)
+    print("MATCHLINKS: matches={0} links={1} both_sided={2}".format(
+        st["matches"], len(links), st["both_sided"]))
+
+
 def run_demo(root: str = BASE) -> Dict:
     records_path = os.path.join(root, "data", "records.jsonl")
     health_path = os.path.join(root, "data", "health.jsonl")
@@ -171,6 +193,7 @@ def run_demo(root: str = BASE) -> Dict:
         fh.write("\n".join(names) + ("\n" if names else ""))
     stats["avail"] = _write_availability_projection(
         schema.load(records_path), utcnow(), avail_path)
+    _link_and_write(avail_path, os.path.join(root, "data"))
     summary = ("SUMMARY collect demo ok={0} new={1} err={2} dup={3} "
                "skip={4} avail={5}").format(
         stats["ok"], stats["new"], stats["err"], stats["dup"],
@@ -211,6 +234,7 @@ def run_live() -> Dict:
     _write_translit_pending()
     stats["avail"] = _write_availability_projection(
         schema.load(RECORDS_PATH), utcnow(), AVAILABILITY_PATH)
+    _link_and_write(AVAILABILITY_PATH, DATA_DIR)
     res = dict(stats)
     res["summary"] = ("SUMMARY collect live {0} ok={1} new={2} err={3} "
                       "dup={4} skip={5} avail={6}").format(
