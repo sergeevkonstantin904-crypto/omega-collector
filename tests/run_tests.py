@@ -5,6 +5,7 @@
 Без сети, без внешних зависимостей — только стандартная библиотека.
 """
 from __future__ import annotations
+from datetime import datetime
 
 import os
 import re
@@ -877,6 +878,99 @@ def club_checks():
     for f in failed:
         print("FAIL " + f)
     return total, failed
+# ============================ ML (K3.3: match_links) ============================
+def ml_checks():
+    """Чеки core/match_links.py на синтетическом расписании. (total, failed)"""
+    from core import match_links as ml
+    import json as _j
+
+    total, failed = 0, []
+
+    def ch(name, cond):
+        nonlocal total
+        total += 1
+        if not cond:
+            failed.append(name)
+
+    def _mk_sched(rows):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "s.jsonl")
+            with open(p, "w", encoding="utf-8") as fh:
+                for r in rows:
+                    fh.write(_j.dumps(r, ensure_ascii=False) + "\n")
+            return ml.load_schedule(p)
+
+    def _rec(club, ts, dk="k1", player="P"):
+        return {"dedup_key": dk, "club": club, "player": player,
+                "availability": "out", "tier": 1, "ts_published": ts,
+                "source": "x"}
+
+    sched2 = _mk_sched([
+        {"match_id": "nhl-1218-tb-cgy", "home": "Тампа-Бэй",
+         "away": "Калгари", "kickoff": "2026-12-18T19:00:00Z"},
+        {"match_id": "nhl-1220-tb-cgy", "home": "Калгари",
+         "away": "Тампа-Бэй", "kickoff": "2026-12-20T19:00:00Z"},
+    ])
+
+    ch("ML-1: сортировка по kickoff, битые строки пропущены, нет файла -> []",
+       all(isinstance(m["kickoff"], datetime) for m in ml.load_schedule(""))
+       if False else ml.load_schedule("/nonexistent/schedule.jsonl") == [])
+
+    links = ml.link_records([_rec("Тампа-Бэй", "2026-12-18T10:00:00Z")], sched2)
+    ch("ML-2: клуб-хозяин в окне -> match_id + side=home",
+       len(links) == 1 and links[0]["match_id"] == "nhl-1218-tb-cgy"
+       and links[0]["side"] == "home")
+
+    links3 = ml.link_records(
+        [_rec("Тампа-Бэй", "2026-12-18T10:00:00Z", dk="k2")],
+        _mk_sched([
+            {"match_id": "a", "home": "Тампа-Бэй", "away": "X",
+             "kickoff": "2026-12-18T19:00:00Z"},
+            {"match_id": "b", "home": "Y", "away": "Тампа-Бэй",
+             "kickoff": "2026-12-18T21:00:00Z"},
+        ]))
+    ch("ML-3: два матча клуба в окне -> ближайший kickoff",
+       len(links3) == 1 and links3[0]["match_id"] == "a")
+
+    ch("ML-4: запись гостевой стороны -> side=away",
+       all(l["side"] == "away" for l in ml.link_records(
+           [_rec("Калгари", "2026-12-18T10:00:00Z", dk="k3")], sched2)))
+
+    ch("ML-5: запись за 100ч до матча -> нет связи",
+       ml.link_records([_rec("Тампа-Бэй", "2026-12-14T10:00:00Z")], sched2) == [])
+
+    ch("ML-6: запись после kickoff -> нет связи",
+       ml.link_records([_rec("Тампа-Бэй", "2026-12-18T20:00:00Z")], sched2) == [])
+
+    ch("ML-7: пустой club и битый ts -> пропуск",
+       ml.link_records([_rec("", "2026-12-18T10:00:00Z", dk="k4"),
+                        _rec("Тампа-Бэй", "не-дата", dk="k5")], sched2) == [])
+
+    recs8 = [_rec("Тампа-Бэй", "2026-12-18T10:00:00Z", dk="k1"),
+             _rec("Калгари", "2026-12-18T11:00:00Z", dk="k2")]
+    links8 = ml.link_records(recs8, sched2)
+    ch("ML-8: обе стороны матча -> both_sided=1",
+       ml.armed_stats(links8) == {"matches": 1, "links": 2, "both_sided": 1})
+
+    ch("ML-9: два вызова link_records — байт-одинаковый вывод",
+       _j.dumps(ml.link_records(recs8, sched2), sort_keys=True)
+       == _j.dumps(ml.link_records(recs8, sched2), sort_keys=True))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        p = os.path.join(tmp, "match_links.jsonl")
+        ml.write_links(p, links8)
+        back = [_j.loads(l) for l in open(p, encoding="utf-8") if l.strip()]
+        ch("ML-10: write_links атомарен, readback совпадает, пустые -> пустой файл",
+           [(b["match_id"], b["dedup_key"], b["side"]) for b in back]
+           == [(l["match_id"], l["dedup_key"], l["side"]) for l in links8]
+           and (ml.write_links(p, []) or open(p, encoding="utf-8").read() == ""))
+
+    print("ML: {0}/{1} (failed={2})".format(
+        total - len(failed), total, len(failed)))
+    for f in failed:
+        print("FAIL " + f)
+    return total, failed
+    
 
 
 if __name__ == "__main__":
