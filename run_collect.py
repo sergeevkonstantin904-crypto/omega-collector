@@ -40,7 +40,8 @@ HEALTH_PATH = os.path.join(DATA_DIR, "health.jsonl")
 TRANSLIT_PATH = os.path.join(DATA_DIR, "translit_pending.txt")
 AVAILABILITY_PATH = os.path.join(DATA_DIR, "availability.jsonl")
 SCHEDULE_PATH = os.path.join(DATA_DIR, "schedule.jsonl")
-SCHEDULE_URL_TEMPLATE = "https://data.nba.net/prod/v2/{date}/scoreboard.json"
+SCHEDULE_URL_TEMPLATE = ("https://site.api.espn.com/apis/site/v2/sports/"
+                         "basketball/nba/scoreboard?dates={date}")
 SCHEDULE_HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                    "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -138,14 +139,13 @@ def _fetch_json(url: str) -> str:
 
 
 def _refresh_schedule() -> None:
-    """K3.4-fix4: официальный JSON НБА за окно дат -> parse -> перезапись.
+    """K3.4-fix5: JSON ESPN за окно дат -> parse -> перезапись.
 
-    Секция «Календарь» на Sports.ru рендерится JS-ом и в сыром HTML
-    отсутствует (diag 2026-12-18T07:32Z: days=0 sep=0 calendar-word=0),
-    поэтому источник заменён на data.nba.net. Окно: сегодня..+4 дня.
-    Каждая дата — отдельный fetch; отказ части дат не рвёт прогон:
-    пишем то, что получили. Полный отказ всех дат -> schedule.jsonl
-    не трогается (связки не рвутся), health-запись, печать в лог.
+    История источников: Sports.ru календарь рендерится JS-ом (в сыром
+    HTML его нет), data.nba.net мёртв (SSL Hostname mismatch). Действующий
+    источник — открытый ESPN scoreboard. Каждая дата — отдельный fetch;
+    отказ части дат не рвёт прогон. Полный отказ -> schedule.jsonl не
+    трогается (связки не рвутся), health-запись, печать в лог.
     """
     today = datetime.now(timezone.utc).date()
     all_matches: List[Dict] = []
