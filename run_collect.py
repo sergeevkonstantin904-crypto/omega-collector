@@ -15,13 +15,14 @@ import argparse
 import json
 import os
 import sys
-import urllib.request
 from datetime import datetime, timezone
+from typing import Dict
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 
 from core import dedup, schema  # noqa: E402
+from core import fetch_live  # noqa: E402
 from core import health as health_mod  # noqa: E402
 from nlp import triggers  # noqa: E402
 from parsers.parsers import PARSERS, ParseError  # noqa: E402
@@ -117,12 +118,16 @@ def run_live() -> Dict:
     stats = {"ok": 0, "new": 0, "err": 0, "dup": 0}
     for src in sorted(PARSERS):
         try:
-            with urllib.request.urlopen(SOURCE_URLS[src], timeout=15) as resp:
-                html_text = resp.read().decode("utf-8", "replace")
+            html_text = fetch_live.fetch(SOURCE_URLS[src])
             recs = PARSERS[src](html_text)
-        except (ParseError, OSError, ValueError) as exc:
+        except fetch_live.FetchError as exc:
             stats["err"] += 1
-            health_mod.append(HEALTH_PATH, {"event": "source_unavailable",
+            health_mod.append(HEALTH_PATH, {"event": "fetch_error",
+                                            "parser": src, "detail": repr(exc)})
+            continue
+        except ParseError as exc:
+            stats["err"] += 1
+            health_mod.append(HEALTH_PATH, {"event": "parse_error",
                                             "parser": src, "detail": repr(exc)})
             continue
         stats["ok"] += 1
@@ -130,7 +135,7 @@ def run_live() -> Dict:
             _absorb(rec, stats)
     _write_translit_pending()
     res = dict(stats)
-    res["summary"] = "SUMMARY collect {0} ok={1} new={2} err={3} dup={4}".format(
+    res["summary"] = "SUMMARY collect live {0} ok={1} new={2} err={3} dup={4}".format(
         utcnow(), stats["ok"], stats["new"], stats["err"], stats["dup"])
     print(res["summary"])
     return res
