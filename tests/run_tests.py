@@ -5,7 +5,6 @@
 Без сети, без внешних зависимостей — только стандартная библиотека.
 """
 from __future__ import annotations
-from datetime import datetime
 
 import os
 import re
@@ -878,6 +877,8 @@ def club_checks():
     for f in failed:
         print("FAIL " + f)
     return total, failed
+
+
 # ============================ ML (K3.3: match_links) ============================
 def ml_checks():
     """Чеки core/match_links.py на синтетическом расписании. (total, failed)"""
@@ -976,7 +977,66 @@ def ml_checks():
         print("FAIL " + f)
     return total, failed
 
-    
+
+# ============================ SCH (K3.4: парсер расписаний) ============================
+def sch_checks():
+    """Чеки parsers/schedule.py на фикстуре реального дампа. (total, failed)"""
+    from parsers.schedule import parse_sportsru_schedule
+    from core import match_links as ml
+    import json as _j
+
+    total, failed = 0, []
+
+    def ch(name, cond):
+        nonlocal total
+        total += 1
+        if not cond:
+            failed.append(name)
+
+    fix_text = _fix("sportsru_basket_schedule.txt")
+    sched = parse_sportsru_schedule(fix_text, year=2026)
+
+    ch("SCH-1: фикстура -> 12 матчей", len(sched) == 12)
+
+    tb = [m for m in sched if m["home"] == "Шарлотт" and m["away"] == "Оклахома"]
+    ch("SCH-2: матч Шарлотт/Оклахома 19.12 12:00 UTC, NBA",
+       len(tb) == 1 and tb[0]["kickoff"] == "2026-12-19T12:00:00Z"
+       and tb[0]["league"] == "NBA")
+
+    ch("SCH-3: все клубы канонизированы (нет пустых)",
+       all(m["home"] and m["away"] for m in sched))
+
+    ch("SCH-4: прошедшие пары (со счётом) не попали; календарная пара Мемфис-Хьюстон есть",
+       not any(m["home"] == "Мемфис" and m["away"] == "Майами" for m in sched)
+       and any(m["home"] == "Мемфис" and m["away"] == "Хьюстон" for m in sched))
+
+    ch("SCH-5: match_id формата nba-YYYYMMDD-...",
+       all(re.match(r"^nba-\d{8}-[a-z\-]+-[a-z\-]+$", m["match_id"]) for m in sched))
+
+    ch("SCH-6: пустой текст -> []", parse_sportsru_schedule("", year=2026) == [])
+
+    ch("SCH-7: детерминизм — два вызова байт-одинаковы",
+       _j.dumps(sched, ensure_ascii=False, sort_keys=True)
+       == _j.dumps(parse_sportsru_schedule(fix_text, year=2026),
+                   ensure_ascii=False, sort_keys=True))
+
+    # --- SCH-8: сквозная регрессия — расписание кормит match_links ---
+    links = ml.link_records(
+        [{"dedup_key": "k-e2e", "club": "Оклахома", "player": "Тестов",
+          "availability": "out", "tier": 1, "ts_published": "2026-12-18T10:00:00Z",
+          "source": "x"}],
+        [{"match_id": m["match_id"], "home": m["home"], "away": m["away"],
+          "league": m["league"], "kickoff": ml._parse_ts(m["kickoff"])}
+         for m in sched])
+    ch("SCH-8: запись Оклахома от 18.12 связалась с матчем Шарлотт-Оклахома (side=away)",
+       len(links) == 1 and links[0]["side"] == "away"
+       and links[0]["match_id"].startswith("nba-20261219"))
+
+    print("SCH: {0}/{1} (failed={2})".format(
+        total - len(failed), total, len(failed)))
+    for f in failed:
+        print("FAIL " + f)
+    return total, failed
 
 
 if __name__ == "__main__":
@@ -984,5 +1044,5 @@ if __name__ == "__main__":
     _ap, _af = attr_checks()
     _cp, _cf = club_checks()
     _mp, _mf = ml_checks()
-    sys.exit(1 if (_f or _af or _cf or _mf) else main())
-
+    _sp, _sf = sch_checks()
+    sys.exit(1 if (_f or _af or _cf or _mf or _sf) else main())
