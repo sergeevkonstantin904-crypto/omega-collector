@@ -1,21 +1,23 @@
 """parsers/schedule.py — источники расписания матчей НБА.
 
-K3.4-fix4 (живой прогон 2026-12-18T07:32Z): спортивная секция «Календарь»
-на Sports.ru рендерится JavaScript-ом — в сыром HTML, который забирает
-раннер, её нет (diag: days=0 sep=0 calendar-word=0). Источник расписания
-заменён на официальный JSON НБА: data.nba.net/prod/v2/{date}/scoreboard.json.
+K3.4-fix5 (живые прогоны 2026-12-18T07:32Z и 07:38Z):
+  - календарь на Sports.ru рендерится JavaScript-ом: в сыром HTML его
+    нет (diag: days=0 sep=0 calendar-word=0 при len=907k) — источник
+    Sports.ru окончательно мёртв для расписаний;
+  - data.nba.net мёртв: SSL-сертификат не валиден для домена
+    (Hostname mismatch) — fetch отклоняется.
+
+Действующий источник: открытый JSON ESPN —
+  https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=YYYYMMDD
 
 Два парсера:
   - parse_sportsru_schedule(html_text, year) — прежний HTML-парсер,
     остаётся для фикстуры и SCH-чеков (страничная семантика разбора пар);
-  - parse_nba_scoreboard(json_text) — новый JSON-парсер: вход — текст
-    одной суточной сводки НБА, выход — те же dict-матчи
-    {match_id, home, away, kickoff, league}.
-
-Маппинг EN->RU фиксированной таблицей (точность важнее полноты):
-неизвестный клуб -> матч отбрасывается (match_links не получит мусор).
-kickoff — точный UTC-таймстамп игры из JSON (gameTimeUtc), поэтому
-допущение «полдень» больше не нужно для этого источника.
+  - parse_nba_scoreboard(json_text) — ESPN-JSON: события -> матчи
+    {match_id, home, away, kickoff, league}. Клубы маппятся кодами
+    команд фиксированной таблицей NBA_TEAM_RU (BOS -> Бостон).
+    Неизвестный клуб -> матч отбрасывается (в match_links не попадает
+    мусор). kickoff — точный ISO-таймстамп из event.date.
 """
 from __future__ import annotations
 
@@ -59,7 +61,11 @@ def _slug(club: str) -> str:
 
 
 def _kickoff_at(ts: str) -> Optional[str]:
-    """ISO-таймстамп из JSON -> 'YYYY-MM-DDTHH:MM:SSZ' (None при ошибке)."""
+    """ISO-таймстамп -> 'YYYY-MM-DDTHH:MM:SSZ' (None при ошибке).
+
+    Покрывает ESPN-форматы: '2026-12-19T00:00Z' и '2026-12-19T00:00:00Z',
+    в том числе с ненулевым смещением ('-0500').
+    """
     t = (ts or "").strip()
     if not t:
         return None
@@ -161,10 +167,11 @@ def parse_sportsru_schedule(html_text: str, year: int = 2026) -> List[Dict]:
     return out
 
 
-# --- K3.4-fix4: JSON-парсер официальной сводки НБА ---------------------------
+# --- ESPN-JSON парсер (действующий источник расписаний) ----------------------
 
-# Фиксированный маппинг EN -> каноническое русское имя (как в CLUB_STEMS).
-# Пополняется только осознанно: неизвестный клуб -> матч отбрасывается.
+# Фиксированный маппинг кодов команд НБА -> каноническое русское имя
+# (как в CLUB_STEMS). Пополняется только осознанно: неизвестный код ->
+# матч отбрасывается.
 NBA_TEAM_RU = {
     "BOS": "Бостон", "BKN": "Бруклин", "NYK": "Нью-Йорк", "PHI": "Филадельфия",
     "TOR": "Торонто", "CHI": "Чикаго", "CLE": "Кливленд", "DET": "Детройт",
@@ -179,50 +186,54 @@ NBA_TEAM_RU = {
 
 
 def parse_nba_scoreboard(json_text: str) -> List[Dict]:
-    """JSON суточной сводки НБА -> список матчей {match_id, home, away,
-    kickoff, league}.
+    """JSON ESPN-сводки -> список матчей {match_id, home, away, kickoff, league}.
 
-    Ожидаемая структура (data.nba.net/prod/v2/{date}/scoreboard.json):
-      {"games": [{"homeTeam": {"teamCode"/"triCode": ...},
-                  "awayTeam": {...},
-                  "startTimeUTC": "YYYY-MM-DDTHH:MM:00Z", ...}, ...]}
+    Ожидаемая структура (scoreboard?dates=YYYYMMDD):
+      {"events": [{"date": "2026-12-19T00:00Z",
+                   "competitions": [{"competitors": [
+                       {"homeAway": "home", "team": {"abbreviation": "CHA"}},
+                       {"homeAway": "away", "team": {"abbreviation": "OKC"}}]}]},
+                  ...]}
 
-    Приоритет имён: teamCode (городская форма: «Golden State») ->
-    triCode (трёхбуквенный: GSW) -> маппинг NBA_TEAM_RU. Неизвестный
-    клуб -> матч отбрасывается. kickoff — точный UTC-таймстамп.
+    Клуб по team.abbreviation через NBA_TEAM_RU; неизвестный код -> матч
+    отбрасывается. kickoff — точный UTC-таймстамп из event.date.
     """
     try:
         data = json.loads(json_text or "")
     except (ValueError, TypeError):
         return []
-    games = data.get("games") if isinstance(data, dict) else None
-    if not isinstance(games, list):
+    if not isinstance(data, dict):
+        return []
+    events = data.get("events")
+    if not isinstance(events, list):
         return []
     out: List[Dict] = []
     seen = set()
-    for g in games:
-        if not isinstance(g, dict):
+    for ev in events:
+        if not isinstance(ev, dict):
             continue
-        home_t, away_t = g.get("homeTeam"), g.get("awayTeam")
-        if not isinstance(home_t, dict) or not isinstance(away_t, dict):
+        comps = ev.get("competitions")
+        if not isinstance(comps, list) or not comps:
             continue
-
-        def _ru(team: Dict) -> str:
-            for key in ("teamCode", "triCode"):
-                val = team.get(key)
-                if isinstance(val, str) and val:
-                    if val.upper() in NBA_TEAM_RU:
-                        return NBA_TEAM_RU[val.upper()]
-                    # Городская форма («Golden State», «Portland») — по стему
-                    canon, _stem = _stem_for(val.lower().replace(" ", "-"))
-                    if canon:
-                        return canon
-            return ""
-
-        home, away = _ru(home_t), _ru(away_t)
+        comp = comps[0]
+        if not isinstance(comp, dict):
+            continue
+        home = away = ""
+        for c in comp.get("competitors") or []:
+            if not isinstance(c, dict):
+                continue
+            team = c.get("team")
+            if not isinstance(team, dict):
+                continue
+            code = team.get("abbreviation")
+            ru = NBA_TEAM_RU.get(code.upper(), "") if isinstance(code, str) else ""
+            if c.get("homeAway") == "home" and ru:
+                home = ru
+            elif c.get("homeAway") == "away" and ru:
+                away = ru
         if not home or not away or home == away:
             continue
-        ko = _kickoff_at(g.get("startTimeUTC") or g.get("startTime"))
+        ko = _kickoff_at(ev.get("date"))
         if not ko:
             continue
         mid = "nba-%s-%s-%s" % (ko[:10].replace("-", ""),
