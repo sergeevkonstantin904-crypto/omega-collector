@@ -19,7 +19,7 @@ import json
 import os
 import sys
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -32,9 +32,7 @@ from core import match_links  # noqa: E402
 from core.bridge import convert_records  # noqa: E402
 from nlp import triggers  # noqa: E402
 from parsers.parsers import PARSERS, ParseError  # noqa: E402
-from parsers.schedule import (parse_sportsru_schedule,  # noqa: E402
-                              _DAY_HEADER_RE, _SEP_UPCOMING_RE,
-                              _SEP_FINISHED_RE)
+from parsers.schedule import parse_nba_scoreboard  # noqa: E402
 
 DATA_DIR = os.path.join(BASE, "data")
 RECORDS_PATH = os.path.join(DATA_DIR, "records.jsonl")
@@ -42,17 +40,15 @@ HEALTH_PATH = os.path.join(DATA_DIR, "health.jsonl")
 TRANSLIT_PATH = os.path.join(DATA_DIR, "translit_pending.txt")
 AVAILABILITY_PATH = os.path.join(DATA_DIR, "availability.jsonl")
 SCHEDULE_PATH = os.path.join(DATA_DIR, "schedule.jsonl")
-SCHEDULE_DEBUG_PATH = os.path.join(DATA_DIR, "schedule_debug.txt")
-SCHEDULE_URL = "https://www.sports.ru/basketball/"
+SCHEDULE_URL_TEMPLATE = "https://data.nba.net/prod/v2/{date}/scoreboard.json"
 SCHEDULE_HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                    "AppleWebKit/537.36 (KHTML, like Gecko) "
                    "Chrome/126.0.0.0 Safari/537.36"),
-    "Accept": ("text/html,application/xhtml+xml,application/xml;q=0.9,"
-               "*/*;q=0.8"),
-    "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+    "Accept": "application/json,*/*;q=0.8",
     "Connection": "close",
 }
+SCHEDULE_DAYS_AHEAD = 4  # сегодня..+4 — окно match_links 72ч с запасом
 FIXTURE_DIR = os.path.join(BASE, "fixtures")
 
 FIXTURE_SOURCE = {
@@ -82,11 +78,6 @@ def utcnow() -> str:
 
 
 def _health_once(path: str, entry: Dict) -> None:
-    """Пишет событие в health-журнал по указанному пути, если такого ещё нет.
-
-    Ключ сравнения — (event, parser, detail), без ts, чтобы повторы
-    не размножались от прогона к прогону.
-    """
     key = (entry.get("event"), entry.get("parser"), entry.get("detail"))
     try:
         with open(path, encoding="utf-8") as fh:
@@ -104,15 +95,6 @@ def _health_once(path: str, entry: Dict) -> None:
 
 
 def _absorb(rec: Dict, stats: Dict) -> None:
-    """Кладёт запись в хранилище или отбраковывает её.
-
-    Отбраковка (в счётчик skip, валидатор не видит):
-      - event_type == 'unknown' — нет сигнала для модели;
-      - player == '' — событие нельзя атрибуцировать игроку/команде,
-        КРОМЕ preview_disabled: контракт схемы разрешает пустой player
-        для превью (test_player_not_required_for_preview), такую запись
-        отбраковывать нельзя.
-    """
     et = rec.get("event_type")
     if et == "unknown" or (not rec.get("player") and et != "preview_disabled"):
         stats["skip"] = stats.get("skip", 0) + 1
@@ -133,14 +115,6 @@ def _write_translit_pending() -> None:
 
 def _write_availability_projection(records: List[Dict], ts_collected: str,
                                    out_path: str) -> int:
-    """Проекция хранилища на контракт ядра R8.4 (K5.3), не журнал.
-
-    Полная перезапись availability.jsonl текущим records.jsonl: порядок
-    сохранён, неконвертируемые (None) и пустые-player отфильтрованы внутри
-    convert_records. Пустой прогон -> файл существует и пуст. Хеш-цепочка
-    остаётся только на records.jsonl; validate_store.py не трогается.
-    Возвращает число записей в проекции (только для SUMMARY).
-    """
     conv = convert_records(records, ts_collected)
     with open(out_path, "w", encoding="utf-8") as fh:
         for item in conv:
@@ -150,7 +124,6 @@ def _write_availability_projection(records: List[Dict], ts_collected: str,
 
 
 def _write_schedule(matches: List[Dict]) -> None:
-    """Атомарная перезапись data/schedule.jsonl (tmp + os.replace)."""
     tmp_path = SCHEDULE_PATH + ".tmp"
     with open(tmp_path, "w", encoding="utf-8") as fh:
         for m in matches:
@@ -158,99 +131,57 @@ def _write_schedule(matches: List[Dict]) -> None:
     os.replace(tmp_path, SCHEDULE_PATH)
 
 
-def _decode_html(raw: bytes, charset: str = "") -> str:
-    """Декодирование HTML с выбором кодировки.
-
-    Порядок: 1) charset из заголовка Content-Type, если указан;
-    2) utf-8; 3) cp1251. Выбор между (2) и (3) — по числу кириллических
-    символов в результате.
-    """
-    candidates = []
-    if charset:
-        candidates.append(charset)
-    candidates += ["utf-8", "cp1251"]
-    best, best_cyr = "", -1
-    for enc in candidates:
-        try:
-            text = raw.decode(enc, errors="replace")
-        except Exception:
-            continue
-        cyr = sum(1 for ch in text if "а" <= ch.lower() <= "я" or ch in "ёЁ")
-        if cyr > best_cyr:
-            best, best_cyr = text, cyr
-    return best
-
-
-def _fetch_schedule_html() -> str:
-    """Прямой fetch страницы расписания с браузерными заголовками.
-
-    Не зависит от fetch_live: urllib + UA браузера + таймаут 30с.
-    Возвращает готовый декодированный текст.
-    """
-    req = urllib.request.Request(SCHEDULE_URL, headers=SCHEDULE_HEADERS)
+def _fetch_json(url: str) -> str:
+    req = urllib.request.Request(url, headers=SCHEDULE_HEADERS)
     with urllib.request.urlopen(req, timeout=30) as resp:
-        raw = resp.read()
-        ctype = resp.headers.get("Content-Type", "") or ""
-        charset = ""
-        for part in ctype.split(";"):
-            part = part.strip()
-            if part.lower().startswith("charset="):
-                charset = part.split("=", 1)[1].strip('"\' ')
-        return _decode_html(raw, charset)
-
-
-def _schedule_diag(html_text: str) -> str:
-    """Счётчики маркеров на декодированной странице — одна строка фактов."""
-    plain = html_text
-    days = len(_DAY_HEADER_RE.findall(plain))
-    seps = len(_SEP_UPCOMING_RE.findall(plain))
-    scores = len(_SEP_FINISHED_RE.findall(plain))
-    return ("diag days={0} sep={1} score={2} len={3} calendar-word={4}").format(
-        days, seps, scores, len(plain), int("алендарь" in plain))
+        return resp.read().decode("utf-8", errors="replace")
 
 
 def _refresh_schedule() -> None:
-    """K3.4: fetch страницы баскетбола Sports.ru -> parse -> перезапись.
+    """K3.4-fix4: официальный JSON НБА за окно дат -> parse -> перезапись.
 
-    Любая неудача НЕ рвёт связки: health-запись + печать причины прямо
-    в лог прогона. При parse-0 декодированная страница сохраняется в
-    data/schedule_debug.txt (committed ботом) — фактический материал
-    для разбора, что реально отдаёт раннеру Sports.ru.
+    Секция «Календарь» на Sports.ru рендерится JS-ом и в сыром HTML
+    отсутствует (diag 2026-12-18T07:32Z: days=0 sep=0 calendar-word=0),
+    поэтому источник заменён на data.nba.net. Окно: сегодня..+4 дня.
+    Каждая дата — отдельный fetch; отказ части дат не рвёт прогон:
+    пишем то, что получили. Полный отказ всех дат -> schedule.jsonl
+    не трогается (связки не рвутся), health-запись, печать в лог.
     """
-    try:
-        html_text = _fetch_schedule_html()
-    except Exception as exc:
-        detail = "fetch: " + repr(exc)
-        print("SCHEDULE: fetch-failed ({0})".format(detail))
+    today = datetime.now(timezone.utc).date()
+    all_matches: List[Dict] = []
+    seen: set = set()
+    ok_days, fail_details = 0, []
+    for offset in range(SCHEDULE_DAYS_AHEAD + 1):
+        date = today + timedelta(days=offset)
+        url = SCHEDULE_URL_TEMPLATE.format(date=date.strftime("%Y%m%d"))
+        try:
+            json_text = _fetch_json(url)
+        except Exception as exc:
+            fail_details.append("{0}: fetch {1}".format(date, repr(exc)))
+            print("SCHEDULE date={0}: fetch-failed".format(date))
+            continue
+        matches = parse_nba_scoreboard(json_text)
+        print("SCHEDULE date={0}: games={1}".format(date, len(matches)))
+        if not matches:
+            fail_details.append("{0}: parse-0".format(date))
+            continue
+        ok_days += 1
+        for m in matches:
+            if m["match_id"] not in seen:
+                seen.add(m["match_id"])
+                all_matches.append(m)
+    if not all_matches:
+        detail = "schedule: no data in window (" + "; ".join(fail_details) + ")"
+        print("SCHEDULE: matches=0 ({0})".format(detail[:300]))
         _health_once(HEALTH_PATH, {"event": "source_unavailable",
                                    "parser": "schedule",
-                                   "detail": detail})
+                                   "detail": detail[:300]})
         return
-    try:
-        with open(SCHEDULE_DEBUG_PATH, "w", encoding="utf-8") as fh:
-            fh.write(html_text)
-    except Exception:
-        pass  # debug-файл не критичен для прогона
-    print("SCHEDULE: {0}".format(_schedule_diag(html_text)))
-    matches = parse_sportsru_schedule(
-        html_text, year=datetime.now(timezone.utc).year)
-    if not matches:
-        detail = "parse: 0 schedule records"
-        print("SCHEDULE: parse-0 (структура страницы не совпала с ожидаемой)")
-        _health_once(HEALTH_PATH, {"event": "source_unavailable",
-                                   "parser": "schedule",
-                                   "detail": detail})
-        return
-    _write_schedule(matches)
-    print("SCHEDULE: matches={0}".format(len(matches)))
+    _write_schedule(all_matches)
+    print("SCHEDULE: matches={0} (days ok={1})".format(len(all_matches), ok_days))
 
 
 def _link_and_write(avail_path: str, data_dir: str) -> None:
-    """K3.3: связка availability-записей с расписанием матчей.
-
-    Пустое/отсутствующее расписание — не ошибка: links пуст,
-    match_links.jsonl перезаписывается пустым (атомарно).
-    """
     schedule_path = os.path.join(data_dir, "schedule.jsonl")
     links_path = os.path.join(data_dir, "match_links.jsonl")
     sched = match_links.load_schedule(schedule_path)
