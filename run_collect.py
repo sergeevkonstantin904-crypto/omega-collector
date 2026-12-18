@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import sys
+import urllib.request
 from datetime import datetime, timezone
 from typing import Dict, List
 
@@ -40,6 +41,15 @@ TRANSLIT_PATH = os.path.join(DATA_DIR, "translit_pending.txt")
 AVAILABILITY_PATH = os.path.join(DATA_DIR, "availability.jsonl")
 SCHEDULE_PATH = os.path.join(DATA_DIR, "schedule.jsonl")
 SCHEDULE_URL = "https://www.sports.ru/basketball/"
+SCHEDULE_HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                   "AppleWebKit/537.36 (KHTML, like Gecko) "
+                   "Chrome/126.0.0.0 Safari/537.36"),
+    "Accept": ("text/html,application/xhtml+xml,application/xml;q=0.9,"
+               "*/*;q=0.8"),
+    "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+    "Connection": "close",
+}
 FIXTURE_DIR = os.path.join(BASE, "fixtures")
 
 FIXTURE_SOURCE = {
@@ -145,25 +155,49 @@ def _write_schedule(matches: List[Dict]) -> None:
     os.replace(tmp_path, SCHEDULE_PATH)
 
 
+def _fetch_schedule_html() -> bytes:
+    """Прямой fetch страницы расписания с браузерными заголовками.
+
+    Не зависит от fetch_live (его поведение для этой страницы до конца
+    не ясно): urllib + UA браузера + таймаут 30с. Ошибка — исключение.
+    """
+    req = urllib.request.Request(SCHEDULE_URL, headers=SCHEDULE_HEADERS)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return resp.read()
+
+
 def _refresh_schedule() -> None:
     """K3.4: fetch страницы баскетбола Sports.ru -> parse -> перезапись.
 
-    Ошибка fetch или пустой результат парсера (структура изменилась) —
-    health-запись и schedule.jsonl не трогается (связки не рвутся).
+    Любая неудача НЕ рвёт связки: health-запись + печать причины прямо
+    в лог прогона (чтобы диагноз был виден без чтения health.jsonl).
     """
     try:
-        html_text = fetch_live.fetch(SCHEDULE_URL)
-    except fetch_live.FetchError as exc:
+        raw = _fetch_schedule_html()
+    except Exception as exc:
+        detail = "fetch: " + repr(exc)
+        print("SCHEDULE: fetch-failed ({0})".format(detail))
         _health_once(HEALTH_PATH, {"event": "source_unavailable",
                                    "parser": "schedule",
-                                   "detail": "fetch: " + repr(exc)})
+                                   "detail": detail})
+        return
+    try:
+        html_text = raw.decode("utf-8", errors="replace")
+    except Exception as exc:  # декодирование не должно уронить прогон
+        detail = "decode: " + repr(exc)
+        print("SCHEDULE: decode-failed ({0})".format(detail))
+        _health_once(HEALTH_PATH, {"event": "source_unavailable",
+                                   "parser": "schedule",
+                                   "detail": detail})
         return
     matches = parse_sportsru_schedule(
         html_text, year=datetime.now(timezone.utc).year)
     if not matches:
+        detail = "parse: 0 schedule records"
+        print("SCHEDULE: parse-0 (структура страницы не совпала с ожидаемой)")
         _health_once(HEALTH_PATH, {"event": "source_unavailable",
                                    "parser": "schedule",
-                                   "detail": "parse: 0 schedule records"})
+                                   "detail": detail})
         return
     _write_schedule(matches)
     print("SCHEDULE: matches={0}".format(len(matches)))
