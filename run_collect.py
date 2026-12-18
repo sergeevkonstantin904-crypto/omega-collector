@@ -64,8 +64,12 @@ FIXTURE_SOURCE = {
     "vtb": "vtb",
 }
 
+# K3.5: sportsru переключён с общей ленты на баскетбольную —
+# /basketball/ отдаёт плотный поток NBA/ВТБ-новостей с клубами в тексте,
+# а не 267 skip-записей из всех видов спорта разом. Формат заголовков
+# (время + текст + хвост «| N») тот же, что парсер уже разбирает.
 SOURCE_URLS = {
-    "sportsru": "https://www.sports.ru/news/",
+    "sportsru": "https://www.sports.ru/basketball/",
     "bbref": "https://www.basketball-reference.com/",
     "championat": "https://www.championat.com/",
     "sportsexpress": "https://www.sport-express.ru/news/",
