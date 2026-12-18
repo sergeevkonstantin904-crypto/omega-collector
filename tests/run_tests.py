@@ -912,9 +912,8 @@ def ml_checks():
          "away": "Тампа-Бэй", "kickoff": "2026-12-20T19:00:00Z"},
     ])
 
-    ch("ML-1: сортировка по kickoff, битые строки пропущены, нет файла -> []",
-       all(isinstance(m["kickoff"], datetime) for m in ml.load_schedule(""))
-       if False else ml.load_schedule("/nonexistent/schedule.jsonl") == [])
+    ch("ML-1: отсутствующий файл -> [] (не ValueError)",
+       ml.load_schedule("/nonexistent/schedule.jsonl") == [])
 
     links = ml.link_records([_rec("Тампа-Бэй", "2026-12-18T10:00:00Z")], sched2)
     ch("ML-2: клуб-хозяин в окне -> match_id + side=home",
@@ -939,8 +938,14 @@ def ml_checks():
     ch("ML-5: запись за 100ч до матча -> нет связи",
        ml.link_records([_rec("Тампа-Бэй", "2026-12-14T10:00:00Z")], sched2) == [])
 
-    ch("ML-6: запись после kickoff -> нет связи",
-       ml.link_records([_rec("Тампа-Бэй", "2026-12-18T20:00:00Z")], sched2) == [])
+    # «После kickoff» — за окном ОБЕИХ матчей: последний kickoff 20.12 19:00,
+    # его окно [17.12 19:00, 20.12 19:00) закрылось. ts=20.12 20:00 — ни одно
+    # окно запись не накрывает. (В первой версии чека ts=18.12 20:00 попадало
+    # в окно второго матча — связка создавалась, и это было ПРАВИЛЬНОЕ
+    # поведение модуля: у клуба два живых матча, запись легла на ближайший.
+    # Ошибка была в ожидании теста, не в link_records.)
+    ch("ML-6: запись за пределами всех окон (после kickoff) -> нет связи",
+       ml.link_records([_rec("Тампа-Бэй", "2026-12-20T20:00:00Z")], sched2) == [])
 
     ch("ML-7: пустой club и битый ts -> пропуск",
        ml.link_records([_rec("", "2026-12-18T10:00:00Z", dk="k4"),
@@ -970,6 +975,7 @@ def ml_checks():
     for f in failed:
         print("FAIL " + f)
     return total, failed
+
     
 
 
