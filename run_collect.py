@@ -62,9 +62,8 @@ def utcnow() -> str:
 def _health_once(path: str, entry: Dict) -> None:
     """Пишет событие в health-журнал по указанному пути, если такого ещё нет.
 
-    Путь передаётся явно: демо пишет в health_path своего корня,
-    живой режим — в HEALTH_PATH репозитория. Ключ сравнения —
-    (event, parser, detail), без ts, чтобы повторы не размножались.
+    Ключ сравнения — (event, parser, detail), без ts, чтобы повторы
+    не размножались от прогона к прогону.
     """
     key = (entry.get("event"), entry.get("parser"), entry.get("detail"))
     try:
@@ -83,6 +82,15 @@ def _health_once(path: str, entry: Dict) -> None:
 
 
 def _absorb(rec: Dict, stats: Dict) -> None:
+    """Кладёт запись в хранилище или отбраковывает её.
+
+    Отбраковка: неклассифицированные события (event_type == 'unknown')
+    в хранилище не идут — валидатор их не принимает, а для модели
+    они не несут сигнала. Счётчик stats['skip'] делает это видимым.
+    """
+    if rec.get("event_type") == "unknown":
+        stats["skip"] = stats.get("skip", 0) + 1
+        return
     rec["text_hash"] = dedup.text_hash(rec["text"])
     if schema.append(RECORDS_PATH, rec) == "new":
         stats["new"] += 1
@@ -101,7 +109,7 @@ def run_demo(root: str = BASE) -> Dict:
     records_path = os.path.join(root, "data", "records.jsonl")
     health_path = os.path.join(root, "data", "health.jsonl")
     os.makedirs(os.path.join(root, "data"), exist_ok=True)
-    stats = {"ok": 0, "new": 0, "err": 0, "dup": 0}
+    stats = {"ok": 0, "new": 0, "err": 0, "dup": 0, "skip": 0}
     for fname in sorted(os.listdir(FIXTURE_DIR)):
         if not fname.endswith(".html"):
             continue
@@ -122,6 +130,9 @@ def run_demo(root: str = BASE) -> Dict:
         for rec in recs:
             rec2 = dict(rec)
             rec2["text_hash"] = dedup.text_hash(rec2["text"])
+            if rec2.get("event_type") == "unknown":
+                stats["skip"] += 1
+                continue
             if schema.append(records_path, rec2) == "new":
                 stats["new"] += 1
             else:
@@ -130,8 +141,8 @@ def run_demo(root: str = BASE) -> Dict:
                     if triggers.needs_translit(r["player"])})
     with open(os.path.join(root, "data", "translit_pending.txt"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(names) + ("\n" if names else ""))
-    summary = "SUMMARY collect demo ok={0} new={1} err={2} dup={3}".format(
-        stats["ok"], stats["new"], stats["err"], stats["dup"])
+    summary = "SUMMARY collect demo ok={0} new={1} err={2} dup={3} skip={4}".format(
+        stats["ok"], stats["new"], stats["err"], stats["dup"], stats["skip"])
     res = dict(stats)
     res["summary"] = summary
     print(summary)
@@ -139,7 +150,7 @@ def run_demo(root: str = BASE) -> Dict:
 
 
 def run_live() -> Dict:
-    stats = {"ok": 0, "new": 0, "err": 0, "dup": 0}
+    stats = {"ok": 0, "new": 0, "err": 0, "dup": 0, "skip": 0}
     for src in sorted(PARSERS):
         try:
             html_text = fetch_live.fetch(SOURCE_URLS[src])
@@ -167,8 +178,10 @@ def run_live() -> Dict:
             _absorb(rec, stats)
     _write_translit_pending()
     res = dict(stats)
-    res["summary"] = "SUMMARY collect live {0} ok={1} new={2} err={3} dup={4}".format(
-        utcnow(), stats["ok"], stats["new"], stats["err"], stats["dup"])
+    res["summary"] = ("SUMMARY collect live {0} ok={1} new={2} err={3} "
+                      "dup={4} skip={5}").format(
+        utcnow(), stats["ok"], stats["new"], stats["err"],
+        stats["dup"], stats["skip"])
     print(res["summary"])
     return res
 
