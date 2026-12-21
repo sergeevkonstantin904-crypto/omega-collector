@@ -10,6 +10,13 @@
 не падает; ошибки источника дублируются в health_odds.jsonl через
 _health_once (стиль run_collect.py, локальная копия с count).
 
+Диагностика ESPN (K3.5 4B-fix): после успешного fetch печатается
+per-date "ESPN {date}: events={n}, with_odds={k}, absent={m}"; при
+events=0 — "odds_absent (no events)"; по каждому матчу без кэфов —
+"ESPN {date} {home} vs {away}: odds_absent (no odds field)";
+в конце — разложение absent по источникам (ESPN/Kalshi/Polymarket),
+чтобы сумма в SUMMARY сходилась.
+
 Пишет:
   data/odds_log.jsonl        (SHA-цепочка, resolution_seconds=300)
   data/heartbeat.jsonl       (append, без цепочки)
@@ -138,21 +145,35 @@ def _write_raw(ts: str, source: str, url: str, status, body, day: str) -> None:
 
 
 def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
-                       ts: str, stats: Dict) -> None:
+                       ts: str, stats: Dict) -> Dict:
     """Из ESPN scoreboard JSON -> строки odds_log (moneyline -> decimal).
 
     Сырой ответ уже в raw. Кэфы: competitions[].odds[].homeTeamOdds/
     awayTeamOdds (moneyline, американский). Нет moneyline -> odds_absent.
+    Возвращает per-date диагностику {'events','with_odds','absent'} и
+    печатает её (требование ТЗ: per-source odds_absent по каждой дате с
+    обоснованием, а не догадкой auditor'а).
     """
+    diag = {"events": 0, "with_odds": 0, "absent": 0}
     try:
         data = json.loads(body)
     except ValueError:
-        stats["odds_absent"] += len(sched_rows)
+        diag["absent"] = len(sched_rows) or 1
+        stats["odds_absent"] += diag["absent"]
+        print("ESPN {0}: odds_absent (bad json, scheduled={1})".format(
+            date, len(sched_rows)))
         _health_once(HEALTH_PATH, {"event": "source_unavailable",
                                    "parser": "odds_espn",
                                    "detail": "parse: bad json {0}".format(date)})
-        return
+        return diag
     events = data.get("events") or []
+    diag["events"] = len(events)
+    if not events:
+        diag["absent"] = len(sched_rows) or 1
+        stats["odds_absent"] += diag["absent"]
+        print("ESPN {0}: odds_absent (no events, scheduled={1})".format(
+            date, len(sched_rows)))
+        return diag
     for ev in events:
         comps = ev.get("competitions") or []
         if not comps:
@@ -172,26 +193,38 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
         kickoff = comp.get("date") or ev.get("date") or ""
         league = "NBA"
         mk = odds_mod.match_key(league, kickoff, home_name, away_name)
-        # соответствие match_key <-> match_id (для приёмки) — в лог
         mid = _find_match_id(sched_rows, home_name, away_name, kickoff)
         if mid:
             print("MATCHKEY {0} <-> {1}".format(mk, mid))
         odds_list = comp.get("odds") or []
         if not odds_list:
+            diag["absent"] += 1
             stats["odds_absent"] += 1
+            print("ESPN {0} {1} vs {2}: odds_absent (no odds field)".format(
+                date, home_name, away_name))
             continue
         o = odds_list[0]
         home_ml = ((o.get("homeTeamOdds") or {}).get("moneyLine"))
         away_ml = ((o.get("awayTeamOdds") or {}).get("moneyLine"))
         if home_ml is None or away_ml is None:
             # только spread/total без moneyline -> h2h не найден
+            diag["absent"] += 1
             stats["odds_absent"] += 1
+            print("ESPN {0} {1} vs {2}: odds_absent (no moneyline, "
+                  "odds fields: {3})".format(
+                      date, home_name, away_name,
+                      sorted(k for k in o.keys() if k != "odds")))
             continue
         h_dec = odds_mod.american_to_decimal(home_ml)
         a_dec = odds_mod.american_to_decimal(away_ml)
         if h_dec is None or a_dec is None:
+            diag["absent"] += 1
             stats["odds_absent"] += 1
+            print("ESPN {0} {1} vs {2}: odds_absent (bad moneyline "
+                  "{3}/{4})".format(date, home_name, away_name,
+                                    home_ml, away_ml))
             continue
+        diag["with_odds"] += 1
         for side, val in (("home", h_dec), ("away", a_dec)):
             row = {
                 "match_key": mk,
@@ -212,6 +245,9 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
             odds_mod.append_odds(ODDS_PATH, row)
             stats["odds_rows"] += 1
         stats["sources_ok"] += 1
+    print("ESPN {0}: events={1}, with_odds={2}, absent={3}".format(
+        date, diag["events"], diag["with_odds"], diag["absent"]))
+    return diag
 
 
 def _find_match_id(sched_rows: List[Dict], home: str, away: str,
@@ -224,6 +260,7 @@ def _find_match_id(sched_rows: List[Dict], home: str, away: str,
 
 def _kalshi_once(date: str, ts: str, stats: Dict) -> None:
     if not ENABLE_KALSHI:
+        print("KALSHI {0}: disabled".format(date))
         return
     url = KALSHI_URL + "?series_ticker=KXNBA&status=open&limit=200"
     try:
@@ -237,7 +274,6 @@ def _kalshi_once(date: str, ts: str, stats: Dict) -> None:
         print("KALSHI {0}: fetch-failed {1!r}".format(date, exc))
         return
     _write_raw(ts, "kalshi", url, status, body, date)
-    # Разбор рынков — по факту; пока рынка матча нет -> odds_absent.
     try:
         data = json.loads(body)
         markets = data.get("markets") or []
@@ -245,16 +281,18 @@ def _kalshi_once(date: str, ts: str, stats: Dict) -> None:
         markets = []
     if not markets:
         stats["odds_absent"] += 1
-        print("KALSHI {0}: odds_absent".format(date))
+        print("KALSHI {0}: odds_absent (markets=0)".format(date))
         return
     # TODO(0.7): сопоставление рынков Kalshi с match_key — отдельная
     # итерация; в этой итерации только фиксация наличия рынка.
     stats["odds_absent"] += 1
-    print("KALSHI {0}: markets={1} (mapping pending)".format(date, len(markets)))
+    print("KALSHI {0}: markets={1} (mapping pending, odds_absent)".format(
+        date, len(markets)))
 
 
 def _polymarket_once(date: str, ts: str, stats: Dict) -> None:
     if not ENABLE_POLYMARKET:
+        print("POLYMARKET {0}: disabled".format(date))
         return
     url = POLYMARKET_URL + "?closed=false&limit=200"
     try:
@@ -275,10 +313,10 @@ def _polymarket_once(date: str, ts: str, stats: Dict) -> None:
         markets = []
     if not markets:
         stats["odds_absent"] += 1
-        print("POLYMARKET {0}: odds_absent".format(date))
+        print("POLYMARKET {0}: odds_absent (markets=0)".format(date))
         return
     stats["odds_absent"] += 1
-    print("POLYMARKET {0}: markets={1} (mapping pending)".format(
+    print("POLYMARKET {0}: markets={1} (mapping pending, odds_absent)".format(
         date, len(markets)))
 
 
@@ -288,6 +326,7 @@ def run_once() -> Dict:
     tick = ts
     stats = {"odds_rows": 0, "odds_absent": 0, "sources_ok": 0,
              "sources_total": 3}
+    breakdown = {"espn": 0, "kalshi": 0, "polymarket": 0}
     dates = _schedule_dates()
     by_date = _schedule_rows_by_date()
     matches_observed = sum(len(v) for v in by_date.values())
@@ -296,20 +335,31 @@ def run_once() -> Dict:
     for date in dates:
         url = ESPN_URL_TEMPLATE.format(date=date.replace("-", ""))
         sched_rows = by_date.get(date, [])
+        absent_before = stats["odds_absent"]
         try:
             status, body = _fetch(url)
         except Exception as exc:
-            stats["odds_absent"] += len(sched_rows) or 1
+            n_absent = len(sched_rows) or 1
+            stats["odds_absent"] += n_absent
+            breakdown["espn"] += n_absent
             _health_once(HEALTH_PATH, {"event": "source_unavailable",
                                        "parser": "odds_espn",
                                        "detail": "fetch {0}: {1!r}".format(
                                            date, exc)[:300]})
-            print("ESPN {0}: fetch-failed {1!r}".format(date, exc))
+            print("ESPN {0}: odds_absent (fetch-failed {1!r}, scheduled={2})".format(
+                date, exc, len(sched_rows)))
+            _kalshi_once(date, ts, stats)
+            _polymarket_once(date, ts, stats)
             continue
         _write_raw(ts, "espn", url, status, body, date)
         _extract_espn_odds(body, date, sched_rows, ts, stats)
+        breakdown["espn"] += stats["odds_absent"] - absent_before
+        before2 = stats["odds_absent"]
         _kalshi_once(date, ts, stats)
+        breakdown["kalshi"] += stats["odds_absent"] - before2
+        before3 = stats["odds_absent"]
         _polymarket_once(date, ts, stats)
+        breakdown["polymarket"] += stats["odds_absent"] - before3
     cycle_ms = int((time.time() - t0) * 1000)
     hb = odds_mod.heartbeat_row(
         tick=tick, ts=ts, matches_observed=matches_observed,
@@ -329,11 +379,14 @@ def run_once() -> Dict:
                                    "detail": "age {0:.1f}h".format(age_h)})
     res = dict(stats)
     res["cycle_duration_ms"] = cycle_ms
+    res["breakdown"] = breakdown
     res["summary"] = ("ODDS tick={0} matches={1} rows={2} absent={3} "
-                      "sources_ok={4}/{5}").format(
+                      "sources_ok={4}/{5} absent_by_source=espn:{6}/"
+                      "kalshi:{7}/polymarket:{8}").format(
         tick, matches_observed, stats["odds_rows"],
         stats["odds_absent"], stats["sources_ok"],
-        stats["sources_total"])
+        stats["sources_total"], breakdown["espn"], breakdown["kalshi"],
+        breakdown["polymarket"])
     print(res["summary"])
     return res
 
