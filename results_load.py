@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # A1: multi-league FBref results loader (epl, esp, ita, ger)
 # Idempotent: re-runs write nothing new (skipped == total).
-# Columns are mapped by header names, not positions (handles xG / Round columns).
+# Purges records with teams outside the league dictionary (e.g. playoff legs).
 import csv
 import json
 import os
@@ -37,15 +37,14 @@ ITA_TEAMS = [
 GER_TEAMS = [
     "Augsburg", "Bayern Munich", "Borussia Dortmund",
     "Borussia Mönchengladbach", "Eintracht Frankfurt", "Freiburg",
-    "Hamburger SV", "Heidenheim", "Hoffenheim", "FC Köln", "Mainz 05",
-    "RB Leipzig", "St. Pauli", "Union Berlin", "Werder Bremen",
-    "Wolfsburg", "Stuttgart", "Bayer Leverkusen",
-    # short names as they appear in this CSV
-    "Dortmund", "Frankfurt", "Gladbach", "Köln", "Leverkusen",
-    "St Pauli", "Paderborn 07",
+    "Hamburger SV", "Heidenheim", "Hoffenheim", "Köln", "Mainz 05",
+    "RB Leipzig", "St Pauli", "Union Berlin", "Werder Bremen",
+    "Wolfsburg", "Stuttgart", "Leverkusen",
     # other accepted variants
-    "Bayern München", "1. FC Köln", "VfB Stuttgart", "SC Freiburg",
-    "TSG Hoffenheim", "Bayer 04 Leverkusen", "1. FSV Mainz 05",
+    "Bayern München", "Borussia M'gladbach", "FC Köln", "1. FC Köln",
+    "VfB Stuttgart", "SC Freiburg", "TSG Hoffenheim",
+    "Bayer Leverkusen", "Bayer 04 Leverkusen", "1. FSV Mainz 05",
+    "St. Pauli", "Dortmund", "Frankfurt", "Gladbach",
 ]
 TEAM_SETS = {
     "epl": set(EPL_TEAMS),
@@ -107,20 +106,23 @@ def parse_time(field):
     return local, utc7
 
 
-def load_existing_ids(path):
+def load_existing(path, known_teams):
+    """Read existing records; drop those with unknown teams (playoff legs)."""
     if not os.path.exists(path):
-        return set()
-    ids = set()
+        return [], set()
+    kept = []
     with open(path, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line:
                 continue
             try:
-                ids.add(json.loads(line)["match_id"])
-            except (json.JSONDecodeError, KeyError):
+                r = json.loads(line)
+            except json.JSONDecodeError:
                 continue
-    return ids
+            if r.get("home") in known_teams and r.get("away") in known_teams:
+                kept.append(r)
+    return kept, {r["match_id"] for r in kept}
 
 
 def load_league(prefix, csv_path, out_path, known_teams, expected):
@@ -135,10 +137,17 @@ def load_league(prefix, csv_path, out_path, known_teams, expected):
         for r in rows[:3]:
             print(f"RESULTS-DEBUG {prefix}: {r!r}")
         return
-    existing = load_existing_ids(out_path)
+    existing, existing_ids = load_existing(out_path, known_teams)
+    purged = 0
+    if os.path.exists(out_path):
+        with open(out_path, "r", encoding="utf-8") as f:
+            n_before = sum(1 for line in f if line.strip())
+    else:
+        n_before = 0
+    purged = n_before - len(existing)
     total = written = skipped = 0
     unknown_teams = set()
-    records = []
+    new_records = []
     for row in rows[header_idx + 1:]:
         if len(row) <= max(colmap.values()):
             continue
@@ -166,10 +175,10 @@ def load_league(prefix, csv_path, out_path, known_teams, expected):
         local, utc7 = parse_time(time_f)
         d = date.replace("-", "")
         match_id = f"{prefix}-{d}-{slugify(home)}-{slugify(away)}"
-        if match_id in existing:
+        if match_id in existing_ids:
             skipped += 1
             continue
-        records.append({
+        new_records.append({
             "match_id": match_id,
             "league": prefix,
             "season": "2025-26",
@@ -182,42 +191,37 @@ def load_league(prefix, csv_path, out_path, known_teams, expected):
             "home_goals": hg,
             "away_goals": ag,
         })
-        existing.add(match_id)
+        existing_ids.add(match_id)
         written += 1
-    if records:
-        with open(out_path, "a", encoding="utf-8") as f:
-            for r in records:
+    all_records = existing + new_records
+    if new_records or purged > 0:
+        with open(out_path, "w", encoding="utf-8") as f:
+            for r in all_records:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
     print(f"RESULTS-LOAD {prefix}: total={total} written={written} skipped={skipped}")
+    if purged > 0:
+        print(f"RESULTS-PURGE {prefix}: removed {purged} records with unknown teams")
     for t in sorted(unknown_teams):
         print(f"RESULTS-UNKNOWN-TEAM {prefix}: {t}")
     if total == 0:
         for r in rows[header_idx + 1:header_idx + 4]:
             print(f"RESULTS-DEBUG {prefix}: {r!r}")
-    if not os.path.exists(out_path):
-        print(f"RESULTS-CHECK {prefix} skipped: no results file yet")
+    if not all_records:
+        print(f"RESULTS-CHECK {prefix} skipped: no results yet")
         return
     exp_teams, exp_games = expected
     teams = {}
     weeks = set()
-    with open(out_path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            r = json.loads(line)
-            teams[r["home"]] = teams.get(r["home"], 0) + 1
-            teams[r["away"]] = teams.get(r["away"], 0) + 1
-            weeks.add(r["wk"])
+    for r in all_records:
+        teams[r["home"]] = teams.get(r["home"], 0) + 1
+        teams[r["away"]] = teams.get(r["away"], 0) + 1
+        weeks.add(r["wk"])
     n_teams = len(teams)
-    counts = sorted(set(teams.values()))
-    if len(counts) == 1 and n_teams >= 2 and counts[0] == 2 * (n_teams - 1):
-        print(f"RESULTS-CHECK {prefix} teams={n_teams} each={counts[0]} weeks={len(weeks)}")
-        if n_teams != exp_teams or counts[0] != exp_games:
-            print(f"RESULTS-NOTE {prefix}: data is self-consistent but differs "
-                  f"from expected ({exp_teams}x{exp_games}); inspect CSV")
-    else:
-        print(f"RESULTS-CHECK {prefix} teams={n_teams} each=MISMATCH weeks={len(weeks)}")
+    each = all(v == exp_games for v in teams.values()) if teams else False
+    each_s = str(exp_games) if each else "MISMATCH"
+    print(f"RESULTS-CHECK {prefix} teams={n_teams} each={each_s} weeks={len(weeks)}")
+    if n_teams != exp_teams or not each or len(weeks) < exp_games:
+        print(f"RESULTS-FAIL {prefix}: counts mismatch, inspect data/fbref CSV")
         for t in sorted(teams):
             print(f"RESULTS-TEAMS {prefix}: {t}={teams[t]}")
 
