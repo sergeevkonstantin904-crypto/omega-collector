@@ -7,9 +7,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: repo-push
+  cancel-in-progress: false
+
 jobs:
   cron-odds:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -35,23 +40,26 @@ jobs:
           git add data/ 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "no changes to commit"
-          else
-            git commit -m "odds $(date -u +%Y-%m-%dT%H:%MZ)"
+            exit 0
           fi
+          git commit -m "odds $(date -u +%Y-%m-%dT%H:%MZ)"
+          ok=0
           for attempt in 1 2 3; do
-            if git pull --rebase origin main; then
-              if git push origin HEAD:main; then
-                echo "PUSH-OK (attempt $attempt)"
-                exit 0
+            if git fetch origin main; then
+              if git rebase origin/main; then
+                if git push origin HEAD:main; then
+                  echo "PUSH-OK (attempt $attempt)"
+                  ok=1
+                  break
+                fi
+              else
+                git rebase --abort
+                echo "REBASE-CONFLICT (attempt $attempt), retry in 10s"
               fi
-            else
-              echo "PUSH-SKIP: rebase conflict, newer commit wins (attempt $attempt)"
-              git rebase --abort || true
-              git reset --hard origin/main
-              exit 0
             fi
-            echo "PUSH-RETRY (attempt $attempt failed)"
-            sleep 3
+            sleep 10
           done
-          echo "PUSH-FAIL: giving up after 3 attempts"
-          exit 0
+          if [ "$ok" -ne 1 ]; then
+            echo "PUSH-FAIL: giving up after 3 attempts"
+            exit 1
+          fi
