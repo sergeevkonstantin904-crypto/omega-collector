@@ -5,9 +5,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: repo-push
+  cancel-in-progress: false
+
 jobs:
   z0:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,8 +29,26 @@ jobs:
           git add outputs/
           if git diff --cached --quiet; then
             echo "no changes to commit"
-          else
-            git commit -m "Z0: zero calibration $(date -u +%Y-%m-%dT%H:%MZ)"
-            git pull --rebase origin main
-            git push
+            exit 0
+          fi
+          git commit -m "Z0: zero calibration $(date -u +%Y-%m-%dT%H:%MZ)"
+          ok=0
+          for attempt in 1 2 3; do
+            if git fetch origin main; then
+              if git rebase origin/main; then
+                if git push; then
+                  echo "push ok (attempt $attempt)"
+                  ok=1
+                  break
+                fi
+              else
+                git rebase --abort
+                echo "rebase conflict (attempt $attempt), retry in 10s"
+              fi
+            fi
+            sleep 10
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "PUSH-FAIL: giving up after 3 attempts"
+            exit 1
           fi
