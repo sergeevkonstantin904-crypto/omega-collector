@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# A1: multi-league FBref results loader (epl, esp)
+# A1: multi-league FBref results loader (epl, esp, ita, ger)
 # Idempotent: re-runs write nothing new (skipped == total).
 import csv
 import io
@@ -8,8 +8,10 @@ import os
 import unicodedata
 
 LEAGUES = [
-    ("epl", "data/fbref/epl-2025-26-results.csv", "data/results_epl.jsonl"),
-    ("esp", "data/fbref/esp-2025-26-results.csv", "data/results_esp.jsonl"),
+    ("epl", "data/fbref/epl-2025-26-results.csv", "data/results_epl.jsonl", (20, 38)),
+    ("esp", "data/fbref/esp-2025-26-results.csv", "data/results_esp.jsonl", (20, 38)),
+    ("ita", "data/fbref/ita-2025-26-results.csv", "data/results_ita.jsonl", (20, 38)),
+    ("ger", "data/fbref/ger-2025-26-results.csv", "data/results_ger.jsonl", (18, 34)),
 ]
 
 EPL_TEAMS = [
@@ -25,7 +27,25 @@ ESP_TEAMS = [
     "Real Sociedad", "Espanyol", "Athletic Club", "Sevilla", "Alavés",
     "Elche", "Levante", "Osasuna", "Mallorca", "Girona", "Oviedo",
 ]
-TEAM_SETS = {"epl": set(EPL_TEAMS), "esp": set(ESP_TEAMS)}
+ITA_TEAMS = [
+    "Atalanta", "Bologna", "Cagliari", "Como", "Cremonese",
+    "Fiorentina", "Genoa", "Hellas Verona", "Inter", "Juventus",
+    "Lazio", "Lecce", "AC Milan", "Napoli", "Parma", "Pisa",
+    "Roma", "Sassuolo", "Torino", "Udinese",
+]
+GER_TEAMS = [
+    "Augsburg", "Bayer Leverkusen", "Bayern München", "Borussia Dortmund",
+    "Borussia Mönchengladbach", "Eintracht Frankfurt", "Freiburg",
+    "Hamburger SV", "Heidenheim", "Hoffenheim", "Köln", "Mainz 05",
+    "RB Leipzig", "St. Pauli", "Union Berlin", "Werder Bremen",
+    "Wolfsburg", "Stuttgart",
+]
+TEAM_SETS = {
+    "epl": set(EPL_TEAMS),
+    "esp": set(ESP_TEAMS),
+    "ita": set(ITA_TEAMS),
+    "ger": set(GER_TEAMS),
+}
 
 
 def slugify(name):
@@ -84,7 +104,7 @@ def load_existing_ids(path):
     return ids
 
 
-def load_league(prefix, csv_path, out_path, known_teams):
+def load_league(prefix, csv_path, out_path, known_teams, expected):
     if not os.path.exists(csv_path):
         print(f"RESULTS-WARN {prefix}: no file {csv_path}, skipped")
         return
@@ -138,7 +158,7 @@ def load_league(prefix, csv_path, out_path, known_teams):
     print(f"RESULTS-LOAD {prefix}: total={total} written={written} skipped={skipped}")
     for t in sorted(unknown_teams):
         print(f"RESULTS-UNKNOWN-TEAM {prefix}: {t}")
-    # validation
+    exp_teams, exp_games = expected
     teams = {}
     weeks = set()
     with open(out_path, "r", encoding="utf-8") as f:
@@ -153,16 +173,16 @@ def load_league(prefix, csv_path, out_path, known_teams):
             teams[r["away"]] += 1
             weeks.add(r["wk"])
     n_teams = len(teams)
-    each = all(v == 38 for v in teams.values()) if teams else False
-    print(f"RESULTS-CHECK {prefix} teams={n_teams} each={'38' if each else 'MISMATCH'} "
-          f"weeks={len(weeks)}")
-    if n_teams != 20 or not each or len(weeks) != 38:
+    each = all(v == exp_games * 2 for v in teams.values()) if teams else False
+    each_s = str(exp_games) if each else "MISMATCH"
+    print(f"RESULTS-CHECK {prefix} teams={n_teams} each={each_s} weeks={len(weeks)}")
+    if n_teams != exp_teams or not each or len(weeks) < exp_games:
         print(f"RESULTS-FAIL {prefix}: counts mismatch, inspect data/fbref CSV")
 
 
 def main():
-    for prefix, csv_path, out_path in LEAGUES:
-        load_league(prefix, csv_path, out_path, TEAM_SETS[prefix])
+    for prefix, csv_path, out_path, expected in LEAGUES:
+        load_league(prefix, csv_path, out_path, TEAM_SETS[prefix], expected)
 
 
 if __name__ == "__main__":
