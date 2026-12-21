@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # A1: multi-league FBref results loader (epl, esp, ita, ger)
 # Idempotent: re-runs write nothing new (skipped == total).
+# Columns are mapped by header names, not positions (handles xG columns).
 import csv
-import io
 import json
 import os
 import unicodedata
@@ -30,7 +30,7 @@ ESP_TEAMS = [
 ITA_TEAMS = [
     "Atalanta", "Bologna", "Cagliari", "Como", "Cremonese",
     "Fiorentina", "Genoa", "Hellas Verona", "Inter", "Juventus",
-    "Lazio", "Lecce", "AC Milan", "Napoli", "Parma", "Pisa",
+    "Lazio", "Lecce", "Milan", "Napoli", "Parma", "Pisa",
     "Roma", "Sassuolo", "Torino", "Udinese",
 ]
 GER_TEAMS = [
@@ -46,6 +46,18 @@ TEAM_SETS = {
     "ita": set(ITA_TEAMS),
     "ger": set(GER_TEAMS),
 }
+
+NEEDED = ["Wk", "Day", "Date", "Time", "Home", "Score", "Away"]
+
+
+def find_header(rows):
+    for i, row in enumerate(rows):
+        cells = [c.strip() for c in row]
+        if cells and cells[0] == "Wk" and "Date" in cells and "Home" in cells:
+            colmap = {name: cells.index(name) for name in NEEDED if name in cells}
+            if len(colmap) == len(NEEDED):
+                return i, colmap
+    return None, None
 
 
 def slugify(name):
@@ -108,49 +120,60 @@ def load_league(prefix, csv_path, out_path, known_teams, expected):
     if not os.path.exists(csv_path):
         print(f"RESULTS-WARN {prefix}: no file {csv_path}, skipped")
         return
+    with open(csv_path, "r", encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f))
+    header_idx, colmap = find_header(rows)
+    if header_idx is None:
+        print(f"RESULTS-FAIL {prefix}: header row 'Wk...Date...Home...Score' not found")
+        for r in rows[:3]:
+            print(f"RESULTS-DEBUG {prefix}: {r!r}")
+        return
     existing = load_existing_ids(out_path)
     total = written = skipped = 0
     unknown_teams = set()
     records = []
-    with open(csv_path, "r", encoding="utf-8", newline="") as f:
-        reader = csv.reader(f)
-        for row in reader:
-            if not row or len(row) < 7:
-                continue
-            wk, day, date, time_f, home, score, away = row[:7]
-            if not date or not home or not away or not score:
-                continue
-            if date.count("-") != 2 or len(date) != 10:
-                continue  # garbage UI rows
-            parsed = parse_score(score)
-            if parsed is None:
-                continue
-            hg, ag = parsed
-            if home not in known_teams or away not in known_teams:
-                unknown_teams.add(home if home not in known_teams else away)
-                continue
-            total += 1
-            local, utc7 = parse_time(time_f)
-            d = date.replace("-", "")
-            match_id = f"{prefix}-{d}-{slugify(home)}-{slugify(away)}"
-            if match_id in existing:
-                skipped += 1
-                continue
-            records.append({
-                "match_id": match_id,
-                "league": prefix,
-                "season": "2025-26",
-                "wk": int(wk) if wk.strip().isdigit() else -1,
-                "date": date,
-                "kickoff_local": local,
-                "kickoff_utc7": utc7,
-                "home": home,
-                "away": away,
-                "home_goals": hg,
-                "away_goals": ag,
-            })
-            existing.add(match_id)
-            written += 1
+    for row in rows[header_idx + 1:]:
+        if len(row) <= max(colmap.values()):
+            continue
+        wk = row[colmap["Wk"]].strip()
+        date = row[colmap["Date"]].strip()
+        time_f = row[colmap["Time"]].strip()
+        home = row[colmap["Home"]].strip()
+        away = row[colmap["Away"]].strip()
+        score = row[colmap["Score"]].strip()
+        if not date or not home or not away or not score:
+            continue
+        if date.count("-") != 2 or len(date) != 10:
+            continue
+        parsed = parse_score(score)
+        if parsed is None:
+            continue
+        hg, ag = parsed
+        if home not in known_teams or away not in known_teams:
+            unknown_teams.add(home if home not in known_teams else away)
+            continue
+        total += 1
+        local, utc7 = parse_time(time_f)
+        d = date.replace("-", "")
+        match_id = f"{prefix}-{d}-{slugify(home)}-{slugify(away)}"
+        if match_id in existing:
+            skipped += 1
+            continue
+        records.append({
+            "match_id": match_id,
+            "league": prefix,
+            "season": "2025-26",
+            "wk": int(wk) if wk.isdigit() else -1,
+            "date": date,
+            "kickoff_local": local,
+            "kickoff_utc7": utc7,
+            "home": home,
+            "away": away,
+            "home_goals": hg,
+            "away_goals": ag,
+        })
+        existing.add(match_id)
+        written += 1
     if records:
         with open(out_path, "a", encoding="utf-8") as f:
             for r in records:
@@ -158,6 +181,12 @@ def load_league(prefix, csv_path, out_path, known_teams, expected):
     print(f"RESULTS-LOAD {prefix}: total={total} written={written} skipped={skipped}")
     for t in sorted(unknown_teams):
         print(f"RESULTS-UNKNOWN-TEAM {prefix}: {t}")
+    if total == 0:
+        for r in rows[header_idx + 1:header_idx + 4]:
+            print(f"RESULTS-DEBUG {prefix}: {r!r}")
+    if not os.path.exists(out_path):
+        print(f"RESULTS-CHECK {prefix} skipped: no results file yet")
+        return
     exp_teams, exp_games = expected
     teams = {}
     weeks = set()
@@ -167,13 +196,11 @@ def load_league(prefix, csv_path, out_path, known_teams, expected):
             if not line:
                 continue
             r = json.loads(line)
-            teams.setdefault(r["home"], 0)
-            teams[r["home"]] += 1
-            teams.setdefault(r["away"], 0)
-            teams[r["away"]] += 1
+            teams[r["home"]] = teams.get(r["home"], 0) + 1
+            teams[r["away"]] = teams.get(r["away"], 0) + 1
             weeks.add(r["wk"])
     n_teams = len(teams)
-    each = all(v == exp_games * 2 for v in teams.values()) if teams else False
+    each = all(v == exp_games for v in teams.values()) if teams else False
     each_s = str(exp_games) if each else "MISMATCH"
     print(f"RESULTS-CHECK {prefix} teams={n_teams} each={each_s} weeks={len(weeks)}")
     if n_teams != exp_teams or not each or len(weeks) < exp_games:
