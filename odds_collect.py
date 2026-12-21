@@ -73,43 +73,49 @@ K3.5 4B-step1 (ТЗ 0.5/0.6, разведка структуры рынков; �
   первого рынка первого ненулевого ответа за цикл (один раз за прогон,
   не на каждую дату). В odds_log при этом ничего не пишется — это
   разведка. raw-троттлинг, sources_ok, heartbeat не затронуты.
-  Форматы:
-    "KALSHI-SAMPLE {date} [{i}]: ticker={ticker!r} title={title!r}
-     keys={sorted(market.keys())[:15]}"
-    "KALSHI-PRICE {ticker!r}: {поля с price/bid/ask/result}"
-    "POLY-SAMPLE {date} [{i}]: question={question!r} slug={slug!r}
-     keys={sorted(market.keys())[:15]}"
-    "POLY-PRICE {slug/question!r}: {поля с price/outcome/clob}"
 
 K3.5 4B-step2 (разведка правильных эндпоинтов, одна итерация):
   По выводам step1: (а) все 30 рынков series KXNBA — фьючерсы на
   чемпиона-2027 (KXNBA-27-WAS), матча там нет; (б) Polymarket без тега
   отдаёт случайные рынки. Разведка точечная, ОДИН РАЗ ЗА ПРОГОН (не за
-  дату), per-date KALSHI-SAMPLE/POLY-SAMPLE убраны:
-    1) KALSHI: перед текущим запросом — fetch
-       /trade-api/v2/events?limit=50 (без series-фильтра), печать
-       "KALSHI-EVENTS: t1, t2, ..." (не более 30 тикеров). Если среди
-       event_ticker есть начинающийся не с KXNBA- (серия игр) — fetch
-       /trade-api/v2/markets?event_ticker=<первый>&status=open&limit=20
-       и напечатать 2 первых объекта: ticker, title, yes_bid_dollars,
-       yes_ask_dollars ("KALSHI-GAME-SAMPLE ..."). Старый запрос
-       markets?series_ticker=KXNBA оставлен (он даёт sources_ok;
-       mapping фьючерсов на матчи не делаем — другой рынок).
-    2) POLYMARKET: fetch /events?closed=false&limit=50, напечатать
-       первые 3 объекта (title, slug, tagSlug/tags) —
-       "POLY-EVENTS-SAMPLE ...". Параллельно в markets?closed=false
-       limit увеличен до 500 (если API отрежет — печать "POLY: got N")
-       и ЛОКАЛЬНО отфильтрованы рынки, чей slug содержит 'nba' или
-       пары имён команд расписания (через ALIAS_EN_RU: 'boston-celtics',
-       'denver-nuggets', ...); для совпавших — "POLY-NBA-HIT: slug=...,
-       question=..., outcomePrices=..." (до 5 за прогон). Если ничего —
-       "POLY-NBA: none-found-in-N" в SUMMARY-строке (тоже результат).
-  step2-fix: _poly_nba_probe защищён ОДНИМ флагом printed_flags["poly_nba"]
-  на ВЕСЬ остаток функции (POLY: got N, POLY-NBA-HIT, POLY-NBA:
-  none-found-in-N), не только POLY-EVENTS-SAMPLE — иначе диагностика
-  выполнялась на каждую дату (5 раз за прогон). Kalshi-часть защищена
-  правильно, не тронута.
-  raw-троттлинг, sources_ok, heartbeat, odds_log не тронуты.
+  дату). step2-fix: _poly_nba_probe защищён ОДНИМ флагом
+  printed_flags["poly_nba"] на ВЕСЬ остаток функции.
+
+K3.5 4B-step3 (прямые запросы по сериям/тегам, одна итерация):
+  Выводы step2: (а) Kalshi /events?limit=50 — прогнозные рынки без
+  матчей NBA; сэмпл KXELONMARS-99 нерелевантен (эвристика "первый
+  не-KXNBA" ошибочна — СНЯТА); (б) Polymarket: теги в объектах есть
+  (массив tags с slug), API режет limit до 100 ("POLY: got 100"), NBA
+  в неотфильтрованной выборке нет.
+  Разведка:
+    1) KALSHI (_kalshi_series_probe, переименовано из
+       _kalshi_events_probe; эвристика "первый не-KXNBA" удалена):
+       a) fetch /trade-api/v2/markets?series_ticker=KXNBAGAME&status=open
+          &limit=200 -> "KALSHI-GAME-COUNT: N". Если N>0 — сэмпл 2
+          первых объектов: ticker, title, yes_bid_dollars,
+          yes_ask_dollars ("KALSHI-GAME-SAMPLE ...") — искомая серия
+          матчей.
+       b) Если N=0 или fetch-ошибка — fallback: fetch
+          /trade-api/v2/series?limit=1000, отфильтровать series_ticker
+          (или ticker) содержащие "NBA" (без регистра), напечатать
+          "KALSHI-SERIES-NBA: t1, t2, ..." (до 20 штук) — по нему
+          возьмём правильный тикер серии.
+       c) Старый запрос markets?series_ticker=KXNBA ОСТАЁТСЯ как был
+          (sources_ok); _kalshi_once меняется только вызовом probe.
+    2) POLYMARKET (_poly_nba_probe; фильтр на стороне запроса):
+       a) запрос разведки: /events?closed=false&tag_slug=nba&limit=50
+          -> "POLY-TAG-NBA: N events"; если N>0 — первые 3 объекта:
+          title, slug, и если есть markets — число markets. Если
+          fetch-failed или N=0 — напечатать факт и попробовать
+          /markets?closed=false&tag_slug=nba&limit=100:
+          "POLY-TAG-MKTS: N" + сэмпл первых 2 (slug, question,
+          outcomePrices, bestBid, bestAsk).
+       b) Старый безтеговый запрос markets?closed=false&limit=500
+          оставлен (sources_ok); локальный POLY-NBA-фильтр по
+          _POLY_NBA_TEAM_MARKERS УДАЛЁН (доказал отсутствие
+          результата, тег-фильтр заменяет его). "POLY: got N" оставлен.
+       c) Всё по-прежнему один раз за прогон (флаги); raw-троттлинг и
+          прочее не тронуты.
 
 TODO(следующий мажорный фикс, НЕ делать сейчас):
   - heartbeat.jsonl растёт на ~288 строк/день без ротации — добавить
@@ -155,12 +161,15 @@ RAW_TRACKER_PATH = os.path.join(DATA_DIR, "raw_tracker.json")
 
 KALSHI_BASE = "https://api.elections.kalshi.com/trade-api/v2"
 KALSHI_URL = KALSHI_BASE + "/markets?series_ticker=KXNBA&status=open&limit=200"
-KALSHI_EVENTS_URL = KALSHI_BASE + "/events?limit=50"
-KALSHI_GAME_MARKETS_URL = (KALSHI_BASE +
-                           "/markets?event_ticker={et}&status=open&limit=20")
+KALSHI_GAME_URL = (KALSHI_BASE +
+                   "/markets?series_ticker=KXNBAGAME&status=open&limit=200")
+KALSHI_SERIES_URL = KALSHI_BASE + "/series?limit=1000"
 POLYMARKET_BASE = "https://gamma-api.polymarket.com"
 POLYMARKET_URL = POLYMARKET_BASE + "/markets?closed=false&limit=500"
-POLY_EVENTS_URL = POLYMARKET_BASE + "/events?closed=false&limit=50"
+POLY_TAG_EVENTS_URL = (POLYMARKET_BASE +
+                       "/events?closed=false&tag_slug=nba&limit=50")
+POLY_TAG_MKTS_URL = (POLYMARKET_BASE +
+                     "/markets?closed=false&tag_slug=nba&limit=100")
 
 ESPN_URL_TEMPLATE = ("https://site.api.espn.com/apis/site/v2/sports/"
                      "basketball/nba/scoreboard?dates={date}")
@@ -211,20 +220,6 @@ ALIAS_EN_RU = {
     "Sacramento Kings": "Сакраменто",
     "LA Clippers": "Клипперс",
 }
-
-# Локальные маркеры NBA для Polymarket (slug): 'nba' + пары имён команд.
-_POLY_NBA_TEAM_MARKERS = [
-    "boston-celtics", "denver-nuggets", "los-angeles-lakers",
-    "la-clippers", "golden-state-warriors", "oklahoma-city-thunder",
-    "new-york-knicks", "miami-heat", "chicago-bulls", "dallas-mavericks",
-    "phoenix-suns", "milwaukee-bucks", "minnesota-timberwolves",
-    "indiana-pacers", "cleveland-cavaliers", "orlando-magic",
-    "charlotte-hornets", "toronto-raptors", "atlanta-hawks",
-    "detroit-pistons", "portland-trail-blazers", "brooklyn-nets",
-    "san-antonio-spurs", "utah-jazz", "philadelphia-76ers",
-    "houston-rockets", "memphis-grizzlies", "new-orleans-pelicans",
-    "sacramento-kings", "washington-wizards",
-]
 
 
 def utcnow() -> str:
@@ -565,101 +560,106 @@ def _find_match_id(sched_rows: List[Dict], home: str, away: str,
     return srow.get("match_id") if srow else None
 
 
-# ---- step2: точечная разведка эндпоинтов (один раз за прогон) ----
+# ---- step3: прямые запросы по сериям/тегам (один раз за прогон) ----
 
-def _kalshi_events_probe(printed_flags: Dict) -> Optional[str]:
-    """KALSHI-EVENTS: список event_ticker (/events?limit=50), один раз.
+def _kalshi_series_probe(printed_flags: Dict) -> Optional[str]:
+    """KALSHI-GAME-COUNT по серии KXNBAGAME + сэмпл 2 рынков.
 
-    Если есть тикер серии игр (не KXNBA-*) — fetch markets по нему и
-    печать 2 первых объектов (KALSHI-GAME-SAMPLE). Возвращает первый
-    найденный game-тикер или None.
+    Если N=0 или fetch-ошибка — fallback: /series?limit=1000, фильтр
+    series_ticker/ticker с 'NBA' (без регистра) -> KALSHI-SERIES-NBA.
+    Эвристика "первый не-KXNBA event" удалена (step2 показал
+    нерелевантность: KXELONMARS-99). Один раз за прогон.
     """
-    if printed_flags.get("kalshi_events"):
+    if printed_flags.get("kalshi_series"):
         return None
-    printed_flags["kalshi_events"] = True
+    printed_flags["kalshi_series"] = True
+    n = 0
+    markets = []
     try:
-        status, body = _fetch(KALSHI_EVENTS_URL)
-    except Exception as exc:
-        print("KALSHI-EVENTS: fetch-failed {0!r}".format(exc))
-        return None
-    try:
+        status, body = _fetch(KALSHI_GAME_URL)
         data = json.loads(body)
-    except ValueError:
-        print("KALSHI-EVENTS: bad json")
-        return None
-    events = data.get("events") or []
-    tickers = []
-    for ev in events:
-        t = ev.get("event_ticker") or ev.get("ticker") or ""
-        if t:
-            tickers.append(t)
-    print("KALSHI-EVENTS: " + ", ".join(tickers[:30]))
-    game_ticker = None
-    for t in tickers:
-        if not t.startswith("KXNBA-"):
-            game_ticker = t
-            break
-    if game_ticker:
-        url = KALSHI_GAME_MARKETS_URL.format(et=game_ticker)
-        try:
-            status, body = _fetch(url)
-            data = json.loads(body)
-            markets = data.get("markets") or []
-        except Exception as exc:
-            print("KALSHI-GAME-SAMPLE: fetch-failed {0!r}".format(exc))
-            return game_ticker
+        markets = data.get("markets") or []
+        n = len(markets)
+    except Exception as exc:
+        print("KALSHI-GAME-COUNT: fetch-failed {0!r}".format(exc))
+        n = 0
+    print("KALSHI-GAME-COUNT: {0}".format(n))
+    if n > 0:
         for m in markets[:2]:
             print("KALSHI-GAME-SAMPLE: ticker={0!r} title={1!r} "
                   "yes_bid_dollars={2!r} yes_ask_dollars={3!r}".format(
                       m.get("ticker"), m.get("title"),
                       m.get("yes_bid_dollars"), m.get("yes_ask_dollars")))
-    else:
-        print("KALSHI-GAME-SAMPLE: no non-KXNBA event_ticker in first 30")
-    return game_ticker
+        return markets[0].get("ticker")
+    # fallback: /series?limit=1000, фильтр по 'NBA'
+    try:
+        status, body = _fetch(KALSHI_SERIES_URL)
+        data = json.loads(body)
+        series = data.get("series") or data.get("data") or []
+    except Exception as exc:
+        print("KALSHI-SERIES-NBA: fetch-failed {0!r}".format(exc))
+        return None
+    nba = []
+    for s in series:
+        if not isinstance(s, dict):
+            continue
+        t = (s.get("series_ticker") or s.get("ticker") or "")
+        if "nba" in t.lower():
+            nba.append(t)
+    print("KALSHI-SERIES-NBA: " + ", ".join(nba[:20]))
+    return nba[0] if nba else None
 
 
 def _poly_nba_probe(markets: List[Dict], printed_flags: Dict,
                     stats: Dict) -> None:
-    """POLY-EVENTS-SAMPLE (3 объекта /events) + локальный фильтр markets
-    по slug ('nba' / пары имён команд) — ВСЁ под ОДНИМ флагом
-    printed_flags["poly_nba"] (не чаще одного раза за прогон).
+    """POLY-TAG-NBA (events?tag_slug=nba) + fallback markets?tag_slug=nba.
 
-    Печатает до 5 POLY-NBA-HIT; если ничего — "POLY-NBA: none-found-in-N".
+    Всё под ОДНИМ флагом printed_flags["poly_nba"] (не чаще одного раза
+    за прогон). Локальный фильтр _POLY_NBA_TEAM_MARKERS удалён
+    (доказал отсутствие результата; тег-фильтр заменяет его).
+    "POLY: got N" оставлен как факт (API режет limit до 100).
     """
     if printed_flags.get("poly_nba"):
         return
     printed_flags["poly_nba"] = True
+    n_events = 0
+    events = []
     try:
-        status, body = _fetch(POLY_EVENTS_URL)
+        status, body = _fetch(POLY_TAG_EVENTS_URL)
         data = json.loads(body)
         events = data if isinstance(data, list) else (data.get("events") or [])
+        n_events = len(events)
     except Exception as exc:
-        print("POLY-EVENTS-SAMPLE: fetch-failed {0!r}".format(exc))
-        events = []
-    for ev in events[:3]:
-        tags = ev.get("tags") or ev.get("tagSlug") or ev.get("tag_slugs")
-        print("POLY-EVENTS-SAMPLE: title={0!r} slug={1!r} tags={2!r}".format(
-            ev.get("title"), ev.get("slug"), tags))
-    # локальный фильтр markets (limit=500; если API отрезал — факт в лог)
-    n = len(markets)
-    print("POLY: got {0}".format(n))
-    hits = []
-    for m in markets:
-        slug = (m.get("slug") or "").lower()
-        if not slug:
-            continue
-        if "nba" in slug or any(t in slug for t in _POLY_NBA_TEAM_MARKERS):
-            hits.append(m)
-            if len(hits) >= 5:
-                break
-    if hits:
-        for m in hits:
-            print("POLY-NBA-HIT: slug={0!r} question={1!r} "
-                  "outcomePrices={2!r}".format(
-                      m.get("slug"), m.get("question"),
-                      m.get("outcomePrices")))
+        print("POLY-TAG-NBA: fetch-failed {0!r}".format(exc))
+        n_events = 0
+    print("POLY-TAG-NBA: {0} events".format(n_events))
+    if n_events > 0:
+        for ev in events[:3]:
+            mkts = ev.get("markets")
+            n_mkts = len(mkts) if isinstance(mkts, list) else None
+            print("POLY-TAG-NBA-SAMPLE: title={0!r} slug={1!r} markets={2}".format(
+                ev.get("title"), ev.get("slug"), n_mkts))
     else:
-        print("POLY-NBA: none-found-in-{0}".format(n))
+        # fallback: markets?closed=false&tag_slug=nba&limit=100
+        n_mkts = 0
+        mkts = []
+        try:
+            status, body = _fetch(POLY_TAG_MKTS_URL)
+            data = json.loads(body)
+            mkts = data if isinstance(data, list) else (data.get("markets") or [])
+            n_mkts = len(mkts)
+        except Exception as exc:
+            print("POLY-TAG-MKTS: fetch-failed {0!r}".format(exc))
+            n_mkts = 0
+        print("POLY-TAG-MKTS: {0}".format(n_mkts))
+        for m in mkts[:2]:
+            print("POLY-TAG-MKTS-SAMPLE: slug={0!r} question={1!r} "
+                  "outcomePrices={2!r} bestBid={3!r} bestAsk={4!r}".format(
+                      m.get("slug"), m.get("question"),
+                      m.get("outcomePrices"), m.get("bestBid"),
+                      m.get("bestAsk")))
+    # факт: сколько рынков пришло в безтеговом запросе (API режет до 100)
+    print("POLY: got {0}".format(len(markets)))
 
 
 def _kalshi_once(date: str, ts: str, stats: Dict, tracker: Dict[str, str],
@@ -689,10 +689,10 @@ def _kalshi_once(date: str, ts: str, stats: Dict, tracker: Dict[str, str],
         stats["odds_absent"] += 1
         print("KALSHI {0}: odds_absent (markets=0)".format(date))
         return False
-    # step2: разведка эндпоинтов (один раз за прогон)
-    _kalshi_events_probe(printed_flags)
+    # step3: разведка серии матчей (один раз за прогон)
+    _kalshi_series_probe(printed_flags)
     # TODO(0.7 mapping): сопоставление рынков Kalshi с match_key —
-    # шаг 2, по фактам из KALSHI-EVENTS/GAME-SAMPLE.
+    # шаг 4, по фактам из KALSHI-GAME-SAMPLE/KALSHI-SERIES-NBA.
     stats["odds_absent"] += 1
     print("KALSHI {0}: markets={1} (mapping pending, odds_absent)".format(
         date, len(markets)))
@@ -727,7 +727,7 @@ def _polymarket_once(date: str, ts: str, stats: Dict,
         stats["odds_absent"] += 1
         print("POLYMARKET {0}: odds_absent (markets=0)".format(date))
         return False
-    # step2: разведка эндпоинтов (один раз за прогон, весь блок под флагом)
+    # step3: разведка по тегу nba (один раз за прогон, весь блок под флагом)
     _poly_nba_probe(markets, printed_flags, stats)
     stats["odds_absent"] += 1
     print("POLYMARKET {0}: markets={1} (mapping pending, odds_absent)".format(
@@ -785,7 +785,7 @@ def run_once() -> Dict:
     espn_ok = False
     kalshi_ok = False
     poly_ok = False
-    # step2: флаги разведки — один раз за ПРОГОН (не за дату)
+    # step3: флаги разведки — один раз за ПРОГОН (не за дату)
     printed_flags: Dict = {}
     print(_sched_norm_line(sched_rows))
     if not dates:
