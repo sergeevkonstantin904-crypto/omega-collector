@@ -7,9 +7,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: collect
+  cancel-in-progress: false
+
 jobs:
   collect:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,19 +30,27 @@ jobs:
           fi
       - name: Validate store
         run: python validate_store.py
-      - name: Commit data
+      - name: Commit and push
         run: |
           git config user.name "omega-collector-bot"
           git config user.email "actions@users.noreply.github.com"
           git add data/
           if git diff --cached --quiet; then
             echo "no changes to commit"
-          else
-            git commit -m "collect $(date -u +%Y-%m-%dT%H:%MZ)"
+            exit 0
           fi
-          for attempt in 1 2 3:
-            echo "PUSH-RETRY (attempt $attempt failed)"
-            sleep 3
+          git commit -m "collect $(date -u +%Y-%m-%dT%H:%MZ)"
+          ok=0
+          for attempt in 1 2 3; do
+            if git push; then
+              echo "push ok (attempt $attempt)"
+              ok=1
+              break
+            fi
+            echo "push failed (attempt $attempt), retry in 10s"
+            sleep 10
           done
-          echo "PUSH-FAIL: giving up after 3 attempts"
-          exit 0
+          if [ "$ok" -ne 1 ]; then
+            echo "PUSH-FAIL: giving up after 3 attempts"
+            exit 1
+          fi
