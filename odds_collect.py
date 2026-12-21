@@ -47,10 +47,30 @@ K3.5 4B-fix3c: диагностика moneyline урезана до значен
 — без ссылок DraftKings/tracking. Строки MATCHKEY и UNLINKED не
 тронуты.
 
+K3.5 4B-fix4:
+  1) sources_ok = число ИСТОЧНИКОВ, успешно ответивших за цикл
+     (espn: хотя бы один fetch ок; kalshi/polymarket: markets>0),
+     максимум 3. Флаги espn_ok/kalshi_ok/poly_ok в run_once;
+     инкременты sources_ok по событиям убраны.
+  2) Диагностика алиасов: в начале run_once — одна строка
+     "SCHED_NORM: <отсортированный список уникальных norm_team(home/away)
+     всех строк schedule.jsonl>"; в UNLINKED-ветке — вычисленные нормы:
+     "ESPN {date} {home} vs {away}: UNLINKED (norm: {nh} vs {na})".
+  3) Троттлинг raw: data/raw_tracker.json — словарь
+     {"{source}|{date}": last_ts_iso}; перед _write_raw, если
+     (utcnow - last_ts) < 3600 c — запись пропускается и это видно в
+     логе "RAW-SKIP {source} {date}"; после успешной записи last_ts
+     обновляется; трекер сохраняется в конце цикла и коммитится
+     (git add data/ его подхватывает). Троттлинг единый для всех трёх
+     источников. odds_log и heartbeat НЕ троттлятся — там каждая строка
+     нужна.
+
 Пишет:
   data/odds_log.jsonl        (SHA-цепочка, resolution_seconds=300)
   data/heartbeat.jsonl       (append, без цепочки)
-  data/raw/YYYY-MM-DD.jsonl.gz (multi-member gzip append, сырые ответы)
+  data/raw/YYYY-MM-DD.jsonl.gz (multi-member gzip append, сырые ответы;
+                              троттлинг 1 раз в час на (source,date))
+  data/raw_tracker.json      (last_ts по {source}|{date})
   data/health_odds.jsonl     (журнал odds-контура, НЕ data/health.jsonl —
                               отдельный, чтобы не было гонки с collect)
 Окно дат — по data/schedule.jsonl (уникальные даты kickoff).
@@ -79,6 +99,7 @@ HEARTBEAT_PATH = os.path.join(DATA_DIR, "heartbeat.jsonl")
 HEALTH_PATH = os.path.join(DATA_DIR, "health_odds.jsonl")
 SCHEDULE_PATH = os.path.join(DATA_DIR, "schedule.jsonl")
 RAW_DIR = os.path.join(DATA_DIR, "raw")
+RAW_TRACKER_PATH = os.path.join(DATA_DIR, "raw_tracker.json")
 
 ESPN_URL_TEMPLATE = ("https://site.api.espn.com/apis/site/v2/sports/"
                      "basketball/nba/scoreboard?dates={date}")
@@ -95,6 +116,8 @@ HEADERS = {
 
 ENABLE_KALSHI = os.environ.get("ENABLE_KALSHI", "1") not in ("0", "false", "False", "")
 ENABLE_POLYMARKET = os.environ.get("ENABLE_POLYMARKET", "1") not in ("0", "false", "False", "")
+
+RAW_THROTTLE_SECONDS = 3600  # 1 раз в час на (source, date)
 
 # ESPN displayName -> краткое русское имя как в schedule.jsonl.
 # Стартовый словарь (сверен по транслитам match_id); значения, которых
@@ -200,9 +223,60 @@ def _schedule_rows() -> List[Dict]:
     return schema.load(SCHEDULE_PATH) if os.path.exists(SCHEDULE_PATH) else []
 
 
-def _write_raw(ts: str, source: str, url: str, status, body, day: str) -> None:
+# ---- raw_tracker (fix4: троттлинг raw 1 раз в час на (source,date)) ----
+
+def _load_raw_tracker() -> Dict[str, str]:
+    if not os.path.exists(RAW_TRACKER_PATH):
+        return {}
+    try:
+        with open(RAW_TRACKER_PATH, encoding="utf-8") as fh:
+            d = json.load(fh)
+        if isinstance(d, dict):
+            return {str(k): str(v) for k, v in d.items()}
+    except (ValueError, OSError):
+        pass
+    return {}
+
+
+def _save_raw_tracker(tracker: Dict[str, str]) -> None:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = RAW_TRACKER_PATH + ".tmp." + str(os.getpid())
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(tracker, fh, ensure_ascii=False, sort_keys=True)
+        fh.write("\n")
+    os.replace(tmp, RAW_TRACKER_PATH)
+
+
+def _raw_allowed(tracker: Dict[str, str], source: str, date: str,
+                 ts: str, now_epoch: float) -> bool:
+    """True, если с последней записи (source,date) прошло >= throttle."""
+    key = "{0}|{1}".format(source, date)
+    last = tracker.get(key)
+    if not last:
+        return True
+    try:
+        last_dt = datetime.fromisoformat(last.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return True
+    if last_dt.tzinfo is None:
+        last_dt = last_dt.replace(tzinfo=timezone.utc)
+    age = now_epoch - last_dt.timestamp()
+    return age >= RAW_THROTTLE_SECONDS
+
+
+def _write_raw(ts: str, source: str, url: str, status, body, day: str,
+               tracker: Dict[str, str], now_epoch: float) -> None:
+    """Пишет raw-строку в gzip дня, если троттлинг разрешает.
+
+    При пропуске — печать "RAW-SKIP {source} {date}" и без записи.
+    После успешной записи обновляет tracker["{source}|{day}"] = ts.
+    """
+    if not _raw_allowed(tracker, source, day, ts, now_epoch):
+        print("RAW-SKIP {0} {1}".format(source, day))
+        return
     path = os.path.join(RAW_DIR, day + ".jsonl.gz")
     odds_mod.append_raw(path, odds_mod.raw_line(ts, source, url, status, body))
+    tracker["{0}|{1}".format(source, day)] = ts
 
 
 def _ru_alias(espn_name: str) -> str:
@@ -400,12 +474,14 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
             mk = odds_mod.match_key_from_schedule_row(srow)
             print("MATCHKEY {0} <-> {1}".format(mk, srow.get("match_id")))
         else:
-            # не нашли — считаем от ESPN-имён (не блокируем запись)
+            # не нашли — считаем от ESPN-имён (не блокируем запись);
+            # fix4: в UNLINKED печатаем вычисленные нормы для правки алиасов
             mk = odds_mod.match_key("NBA", kickoff,
                                     _ru_alias(home_espn),
                                     _ru_alias(away_espn))
-            print("ESPN {0} {1} vs {2}: UNLINKED (key from ESPN names)".format(
-                date, home_espn, away_espn))
+            print("ESPN {0} {1} vs {2}: UNLINKED (norm: {3} vs {4})".format(
+                date, home_espn, away_espn,
+                _norm_espn_name(home_espn), _norm_espn_name(away_espn)))
         odds_list = comp.get("odds") or []
         if not odds_list:
             diag["absent"] += 1
@@ -461,7 +537,7 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
             }
             odds_mod.append_odds(ODDS_PATH, row)
             stats["odds_rows"] += 1
-        stats["sources_ok"] += 1
+        # sources_ok по событиям НЕ инкрементится (fix4): считается в run_once
     print("ESPN {0}: events={1}, with_odds={2}, absent={3}".format(
         date, diag["events"], diag["with_odds"], diag["absent"]))
     return diag
@@ -474,10 +550,12 @@ def _find_match_id(sched_rows: List[Dict], home: str, away: str,
     return srow.get("match_id") if srow else None
 
 
-def _kalshi_once(date: str, ts: str, stats: Dict) -> None:
+def _kalshi_once(date: str, ts: str, stats: Dict, tracker: Dict[str, str],
+                 now_epoch: float) -> bool:
+    """Возвращает True, если Kalshi успешно ответил с markets>0."""
     if not ENABLE_KALSHI:
         print("KALSHI {0}: disabled".format(date))
-        return
+        return False
     url = KALSHI_URL + "?series_ticker=KXNBA&status=open&limit=200"
     try:
         status, body = _fetch(url)
@@ -488,8 +566,8 @@ def _kalshi_once(date: str, ts: str, stats: Dict) -> None:
                                    "detail": "fetch {0}: {1!r}".format(
                                        date, exc)[:300]})
         print("KALSHI {0}: fetch-failed {1!r}".format(date, exc))
-        return
-    _write_raw(ts, "kalshi", url, status, body, date)
+        return False
+    _write_raw(ts, "kalshi", url, status, body, date, tracker, now_epoch)
     try:
         data = json.loads(body)
         markets = data.get("markets") or []
@@ -498,18 +576,21 @@ def _kalshi_once(date: str, ts: str, stats: Dict) -> None:
     if not markets:
         stats["odds_absent"] += 1
         print("KALSHI {0}: odds_absent (markets=0)".format(date))
-        return
+        return False
     # TODO(0.7): сопоставление рынков Kalshi с match_key — отдельная
     # итерация; в этой итерации только фиксация наличия рынка.
     stats["odds_absent"] += 1
     print("KALSHI {0}: markets={1} (mapping pending, odds_absent)".format(
         date, len(markets)))
+    return True
 
 
-def _polymarket_once(date: str, ts: str, stats: Dict) -> None:
+def _polymarket_once(date: str, ts: str, stats: Dict,
+                     tracker: Dict[str, str], now_epoch: float) -> bool:
+    """Возвращает True, если Polymarket успешно ответил с markets>0."""
     if not ENABLE_POLYMARKET:
         print("POLYMARKET {0}: disabled".format(date))
-        return
+        return False
     url = POLYMARKET_URL + "?closed=false&limit=200"
     try:
         status, body = _fetch(url)
@@ -520,8 +601,8 @@ def _polymarket_once(date: str, ts: str, stats: Dict) -> None:
                                    "detail": "fetch {0}: {1!r}".format(
                                        date, exc)[:300]})
         print("POLYMARKET {0}: fetch-failed {1!r}".format(date, exc))
-        return
-    _write_raw(ts, "polymarket", url, status, body, date)
+        return False
+    _write_raw(ts, "polymarket", url, status, body, date, tracker, now_epoch)
     try:
         data = json.loads(body)
         markets = data if isinstance(data, list) else (data.get("markets") or [])
@@ -530,15 +611,17 @@ def _polymarket_once(date: str, ts: str, stats: Dict) -> None:
     if not markets:
         stats["odds_absent"] += 1
         print("POLYMARKET {0}: odds_absent (markets=0)".format(date))
-        return
+        return False
     stats["odds_absent"] += 1
     print("POLYMARKET {0}: markets={1} (mapping pending, odds_absent)".format(
         date, len(markets)))
+    return True
 
 
 def _query_date(date: str, sched_rows: List[Dict], ts: str,
-                stats: Dict, seen_ids: set, breakdown: Dict) -> None:
-    """Один опрос ESPN за дату (с диагностикой и дедупом по event id)."""
+                stats: Dict, seen_ids: set, breakdown: Dict,
+                tracker: Dict[str, str], now_epoch: float) -> bool:
+    """Один опрос ESPN за дату. Возвращает True, если fetch ок."""
     url = ESPN_URL_TEMPLATE.format(date=date.replace("-", ""))
     absent_before = stats["odds_absent"]
     try:
@@ -551,14 +634,29 @@ def _query_date(date: str, sched_rows: List[Dict], ts: str,
                                    "detail": "fetch {0}: {1!r}".format(
                                        date, exc)[:300]})
         print("ESPN {0}: odds_absent (fetch-failed {1!r})".format(date, exc))
-        return
-    _write_raw(ts, "espn", url, status, body, date)
+        return False
+    _write_raw(ts, "espn", url, status, body, date, tracker, now_epoch)
     _extract_espn_odds(body, date, sched_rows, ts, stats, seen_ids)
     breakdown["espn"] += stats["odds_absent"] - absent_before
+    return True
+
+
+def _sched_norm_line(sched_rows: List[Dict]) -> str:
+    """fix4: эталон имён расписания — уникальные norm_team(home/away)."""
+    norms = set()
+    for r in sched_rows:
+        h = _norm_sched_name(r.get("home"))
+        a = _norm_sched_name(r.get("away"))
+        if h:
+            norms.add(h)
+        if a:
+            norms.add(a)
+    return "SCHED_NORM: " + ", ".join(sorted(norms))
 
 
 def run_once() -> Dict:
     t0 = time.time()
+    now_epoch = t0
     ts = utcnow()
     tick = ts
     stats = {"odds_rows": 0, "odds_absent": 0, "sources_ok": 0,
@@ -568,21 +666,36 @@ def run_once() -> Dict:
     sched_rows = _schedule_rows()
     matches_observed = len(sched_rows)
     seen_ids = set()
+    tracker = _load_raw_tracker()
+    espn_ok = False
+    kalshi_ok = False
+    poly_ok = False
+    # fix4: эталон имён расписания — один раз в начале
+    print(_sched_norm_line(sched_rows))
     if not dates:
         print("ODDS: no schedule dates")
     for date in dates:
         # п.2: ESPN фильтрует по ET-дате; опрашиваем D и D-1,
         # дедуп по event id до разбора (одно событие — один раз).
-        _query_date(date, sched_rows, ts, stats, seen_ids, breakdown)
+        if _query_date(date, sched_rows, ts, stats, seen_ids, breakdown,
+                       tracker, now_epoch):
+            espn_ok = True
         prev = _prev_date(date)
-        if prev:
-            _query_date(prev, sched_rows, ts, stats, seen_ids, breakdown)
+        if prev and _query_date(prev, sched_rows, ts, stats, seen_ids,
+                                breakdown, tracker, now_epoch):
+            espn_ok = True
         before2 = stats["odds_absent"]
-        _kalshi_once(date, ts, stats)
+        if _kalshi_once(date, ts, stats, tracker, now_epoch):
+            kalshi_ok = True
         breakdown["kalshi"] += stats["odds_absent"] - before2
         before3 = stats["odds_absent"]
-        _polymarket_once(date, ts, stats)
+        if _polymarket_once(date, ts, stats, tracker, now_epoch):
+            poly_ok = True
         breakdown["polymarket"] += stats["odds_absent"] - before3
+    # fix4: sources_ok = число ИСТОЧНИКОВ (максимум 3), не событий
+    stats["sources_ok"] = int(espn_ok) + int(kalshi_ok) + int(poly_ok)
+    # fix4: трекер сохраняется в конце цикла (git add data/ его подхватит)
+    _save_raw_tracker(tracker)
     cycle_ms = int((time.time() - t0) * 1000)
     hb = odds_mod.heartbeat_row(
         tick=tick, ts=ts, matches_observed=matches_observed,
