@@ -1,0 +1,29 @@
+name: zero-calibration
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  z0:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run zero calibration
+        run: python zero_calibration.py
+      - name: Commit artifacts
+        run: |
+          git config user.name "omega-collector-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add outputs/
+          if git diff --cached --quiet; then
+            echo "no changes to commit"
+          else
+            git commit -m "Z0: zero calibration $(date -u +%Y-%m-%dT%H:%MZ)"
+            git pull --rebase origin main
+            git push
+          fi
