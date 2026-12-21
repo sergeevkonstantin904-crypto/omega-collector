@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# A1: multi-league FBref results loader (epl, esp, ita, ger)
+# A1: multi-league FBref results loader (epl, esp, ita, ger, fra)
 # Idempotent: re-runs write nothing new (skipped == total).
 # Purges records with teams outside the league dictionary (e.g. playoff legs).
 import csv
@@ -12,6 +12,7 @@ LEAGUES = [
     ("esp", "data/fbref/esp-2025-26-results.csv", "data/results_esp.jsonl", (20, 38)),
     ("ita", "data/fbref/ita-2025-26-results.csv", "data/results_ita.jsonl", (20, 38)),
     ("ger", "data/fbref/ger-2025-26-results.csv", "data/results_ger.jsonl", (18, 34)),
+    ("fra", "data/fbref/fra-2025-26-results.csv", "data/results_fra.jsonl", (18, 34)),
 ]
 
 EPL_TEAMS = [
@@ -33,24 +34,33 @@ ITA_TEAMS = [
     "Lazio", "Lecce", "Milan", "Napoli", "Parma", "Pisa",
     "Roma", "Sassuolo", "Torino", "Udinese",
 ]
-# FBref export uses short English names for several Bundesliga clubs.
 GER_TEAMS = [
     "Augsburg", "Bayern Munich", "Borussia Dortmund",
     "Borussia Mönchengladbach", "Eintracht Frankfurt", "Freiburg",
     "Hamburger SV", "Heidenheim", "Hoffenheim", "Köln", "Mainz 05",
     "RB Leipzig", "St Pauli", "Union Berlin", "Werder Bremen",
     "Wolfsburg", "Stuttgart", "Leverkusen",
-    # other accepted variants
     "Bayern München", "Borussia M'gladbach", "FC Köln", "1. FC Köln",
     "VfB Stuttgart", "SC Freiburg", "TSG Hoffenheim",
     "Bayer Leverkusen", "Bayer 04 Leverkusen", "1. FSV Mainz 05",
     "St. Pauli", "Dortmund", "Frankfurt", "Gladbach",
+]
+# Names exactly as FBref writes them in the Ligue 1 2025-26 schedule CSV.
+FRA_TEAMS = [
+    "Paris SG", "Marseille", "Monaco", "Lille", "Lyon", "Nice",
+    "Lens", "Rennes", "Strasbourg", "Brest", "Toulouse", "Nantes",
+    "Auxerre", "Le Havre", "Angers", "Metz", "Lorient", "Paris FC",
+    # accepted variants
+    "Paris S-G", "Paris Saint-Germain", "PSG", "Angers SCO",
+    "Stade Rennais", "Havre AC", "Le Havre AC", "RC Lens",
+    "LOSC Lille", "OL",
 ]
 TEAM_SETS = {
     "epl": set(EPL_TEAMS),
     "esp": set(ESP_TEAMS),
     "ita": set(ITA_TEAMS),
     "ger": set(GER_TEAMS),
+    "fra": set(FRA_TEAMS),
 }
 
 NEEDED = ["Wk", "Day", "Date", "Time", "Home", "Score", "Away"]
@@ -138,7 +148,6 @@ def load_league(prefix, csv_path, out_path, known_teams, expected):
             print(f"RESULTS-DEBUG {prefix}: {r!r}")
         return
     existing, existing_ids = load_existing(out_path, known_teams)
-    purged = 0
     if os.path.exists(out_path):
         with open(out_path, "r", encoding="utf-8") as f:
             n_before = sum(1 for line in f if line.strip())
