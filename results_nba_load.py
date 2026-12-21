@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# A1: NBA results loader from data/raw espn snapshots.
+# A1: NBA results loader from data/raw snapshots (dated files, mixed sources).
 # Writes final scores (state == post) into data/results_nba.jsonl.
 # Idempotent: re-runs write nothing new.
-# Self-diagnosing: if nothing parses, prints RAW-NBA-DEBUG samples.
+# Self-diagnosing: prints samples when nothing parses.
 import glob
 import gzip
 import json
@@ -51,6 +51,14 @@ def slugify(name):
     return s
 
 
+def get_source(obj):
+    for key in ("source", "src", "provider", "book"):
+        v = obj.get(key) if isinstance(obj, dict) else None
+        if isinstance(v, str):
+            return v.lower()
+    return ""
+
+
 def iter_events(obj):
     """Recursively yield event-like dicts (with status + competitions)."""
     if isinstance(obj, dict):
@@ -93,11 +101,9 @@ def extract_result(e):
 
 def main():
     files = sorted(glob.glob("data/raw/*.jsonl.gz"))
-    espn_files = [f for f in files if "espn" in os.path.basename(f).lower()]
-    print(f"NBA-RAW: files={len(files)} espn_files={len(espn_files)}")
-    if not espn_files:
-        for f in files[:5]:
-            print(f"NBA-DEBUG: raw file found: {f}")
+    print(f"NBA-RAW: files={len(files)}")
+    if not files:
+        print("NBA-DEBUG: no raw files found")
         return
     existing = set()
     if os.path.exists(OUT):
@@ -112,9 +118,10 @@ def main():
     total = written = skipped = 0
     unknown = {}
     post_events = 0
+    seen_sources = {}
     debug_shown = 0
     new_records = []
-    for path in espn_files:
+    for path in files:
         try:
             with gzip.open(path, "rt", encoding="utf-8") as f:
                 for line in f:
@@ -128,7 +135,14 @@ def main():
                             print(f"NBA-DEBUG: non-json line in {path}: {line[:120]!r}")
                             debug_shown += 1
                         continue
+                    src = get_source(obj)
+                    if src:
+                        seen_sources[src] = seen_sources.get(src, 0) + 1
+                    if src and src != "espn":
+                        continue
+                    matched = False
                     for e in iter_events(obj):
+                        matched = True
                         r = extract_result(e)
                         if r is None:
                             continue
@@ -159,6 +173,9 @@ def main():
                         })
                         existing.add(match_id)
                         written += 1
+                    if not matched and not src and debug_shown < 5:
+                        print(f"NBA-DEBUG: unrecognized record shape in {path}: {line[:200]!r}")
+                        debug_shown += 1
         except OSError as exc:
             print(f"NBA-DEBUG: cannot read {path}: {exc}")
     if new_records:
@@ -167,11 +184,14 @@ def main():
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
     print(f"RESULTS-NBA: post_events={post_events} total={total} "
           f"written={written} skipped={skipped}")
+    if seen_sources:
+        print("NBA-SOURCES: " + ", ".join(
+            f"{k}={v}" for k, v in sorted(seen_sources.items())))
     for t in sorted(unknown):
         print(f"NBA-UNKNOWN-TEAM: {t}")
-    if post_events == 0 and debug_shown < 3:
+    if post_events == 0 and debug_shown == 0:
         try:
-            with gzip.open(espn_files[0], "rt", encoding="utf-8") as f:
+            with gzip.open(files[0], "rt", encoding="utf-8") as f:
                 sample = next((ln for ln in f if ln.strip()), "")
             if sample:
                 print(f"NBA-DEBUG: sample record: {sample[:300]!r}")
