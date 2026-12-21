@@ -10,12 +10,25 @@
 не падает; ошибки источника дублируются в health_odds.jsonl через
 _health_once (стиль run_collect.py, локальная копия с count).
 
-Диагностика ESPN (K3.5 4B-fix): после успешного fetch печатается
-per-date "ESPN {date}: events={n}, with_odds={k}, absent={m}"; при
-events=0 — "odds_absent (no events)"; по каждому матчу без кэфов —
-"ESPN {date} {home} vs {away}: odds_absent (no odds field)";
-в конце — разложение absent по источникам (ESPN/Kalshi/Polymarket),
-чтобы сумма в SUMMARY сходилась.
+K3.5 4B-fix2:
+  1) ALIAS_EN_RU: ESPN displayName -> краткое русское имя как в
+     schedule.jsonl. Поиск матча — по нормализованному имени, без учёта
+     даты (ESPN даты смещены по ET). При совпадении match_key считается
+     ОТ СТРОКИ РАСПИСАНИЯ (гарантированно согласован с match_id) и
+     печатается "MATCHKEY <sha1> <-> <match_id>"; при несовпадении —
+     "ESPN {date} {home} vs {away}: UNLINKED" и match_key от ESPN-имён
+     (запись не блокируется).
+  2) Окно дат: ESPN фильтрует по ET-дате, поэтому для каждой даты D
+     окна опрашиваются D и D-1; события дедуплицируются по event id
+     (set) ДО разбора — в статистику/odds_log событие попадает один раз,
+     дубликаты URL-ответов в raw допустимы (сырой архив).
+  3) Диагностика moneyline: при отсутствии moneyline печатаются
+     o.get('moneyline'), o.get('details'), ключи homeTeamOdds и
+     homeTeamOdds.moneyLine; если moneyline заполнен (словарь
+     {"home": "-160", "away": "+140"} или строка "BOS -150") — читаем
+     оттуда и конвертируем american_to_decimal; если только
+     spread/total — odds_absent (h2h не выдумываем), но с видимыми
+     значениями в логе.
 
 Пишет:
   data/odds_log.jsonl        (SHA-цепочка, resolution_seconds=300)
@@ -65,6 +78,43 @@ HEADERS = {
 
 ENABLE_KALSHI = os.environ.get("ENABLE_KALSHI", "1") not in ("0", "false", "False", "")
 ENABLE_POLYMARKET = os.environ.get("ENABLE_POLYMARKET", "1") not in ("0", "false", "False", "")
+
+# ESPN displayName -> краткое русское имя как в schedule.jsonl.
+# Стартовый словарь (сверен по транслитам match_id); значения, которых
+# нет в расписании, дадут UNLINKED в логе — тогда правим алиас, а не
+# таблицу транслита core/odds.py.
+ALIAS_EN_RU = {
+    "Washington Wizards": "Вашингтон",
+    "Toronto Raptors": "Торонто",
+    "Oklahoma City Thunder": "Оклахома",
+    "Detroit Pistons": "Детройт",
+    "Golden State Warriors": "Голден Стейт",
+    "Dallas Mavericks": "Даллас",
+    "Atlanta Hawks": "Атланта",
+    "Orlando Magic": "Орландо",
+    "Charlotte Hornets": "Шарлотт",
+    "Cleveland Cavaliers": "Кливленд",
+    "Boston Celtics": "Бостон",
+    "Portland Trail Blazers": "Портленд",
+    "Brooklyn Nets": "Бруклин",
+    "San Antonio Spurs": "Сан-Антонио",
+    "Miami Heat": "Майами",
+    "Chicago Bulls": "Чикаго",
+    "New York Knicks": "Нью-Йорк",
+    "Utah Jazz": "Юта",
+    "Philadelphia 76ers": "Филадельфия",
+    "Houston Rockets": "Хьюстон",
+    "Memphis Grizzlies": "Мемфис",
+    "Milwaukee Bucks": "Милуоки",
+    "Minnesota Timberwolves": "Миннесота",
+    "New Orleans Pelicans": "Новый Орлеан",
+    "Phoenix Suns": "Финикс",
+    "Indiana Pacers": "Индиана",
+    "Los Angeles Lakers": "Лейкерс",
+    "Denver Nuggets": "Денвер",
+    "Sacramento Kings": "Сакраменто",
+    "LA Clippers": "Клипперс",
+}
 
 
 def utcnow() -> str:
@@ -129,14 +179,8 @@ def _schedule_dates() -> List[str]:
     return sorted(dates)
 
 
-def _schedule_rows_by_date() -> Dict[str, List[Dict]]:
-    rows = schema.load(SCHEDULE_PATH) if os.path.exists(SCHEDULE_PATH) else []
-    out: Dict[str, List[Dict]] = {}
-    for r in rows:
-        d = odds_mod._date_iso(r.get("kickoff") or "")
-        if d:
-            out.setdefault(d, []).append(r)
-    return out
+def _schedule_rows() -> List[Dict]:
+    return schema.load(SCHEDULE_PATH) if os.path.exists(SCHEDULE_PATH) else []
 
 
 def _write_raw(ts: str, source: str, url: str, status, body, day: str) -> None:
@@ -144,37 +188,79 @@ def _write_raw(ts: str, source: str, url: str, status, body, day: str) -> None:
     odds_mod.append_raw(path, odds_mod.raw_line(ts, source, url, status, body))
 
 
+def _ru_alias(espn_name: str) -> str:
+    """ESPN displayName -> русское краткое имя (как в расписании).
+
+    Точное совпадение по словарю; иначе — исходное имя (UNLINKED покажет
+    расхождение). Сравнение имён при поиске матча — по norm_team().
+    """
+    return ALIAS_EN_RU.get(espn_name, espn_name)
+
+
+def _norm_espn_name(espn_name: str) -> str:
+    return odds_mod.norm_team(_ru_alias(espn_name))
+
+
+def _norm_sched_name(name: str) -> str:
+    return odds_mod.norm_team(name or "")
+
+
+def _find_schedule_match(sched_rows: List[Dict], home_espn: str,
+                         away_espn: str) -> Optional[Dict]:
+    """Ищет строку расписания по нормализованным home/away БЕЗ учёта даты.
+
+    Возвращает строку расписания или None. Сначала точное совпадение
+    (home, away); затем — по совпадению обоих имён в любом порядке
+    (home/away не путаем: ESPN homeAway задаёт сторону).
+    """
+    nh = _norm_espn_name(home_espn)
+    na = _norm_espn_name(away_espn)
+    for r in sched_rows:
+        if (_norm_sched_name(r.get("home")) == nh and
+                _norm_sched_name(r.get("away")) == na):
+            return r
+    # сторона могла не совпасть (ESPN homeAway) — ищем по паре без порядка
+    for r in sched_rows:
+        rh = _norm_sched_name(r.get("home"))
+        ra = _norm_sched_name(r.get("away"))
+        if {rh, ra} == {nh, na}:
+            return r
+    return None
+
+
 def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
-                       ts: str, stats: Dict) -> Dict:
+                       ts: str, stats: Dict, seen_ids: set) -> Dict:
     """Из ESPN scoreboard JSON -> строки odds_log (moneyline -> decimal).
 
-    Сырой ответ уже в raw. Кэфы: competitions[].odds[].homeTeamOdds/
-    awayTeamOdds (moneyline, американский). Нет moneyline -> odds_absent.
-    Возвращает per-date диагностику {'events','with_odds','absent'} и
-    печатает её (требование ТЗ: per-source odds_absent по каждой дате с
-    обоснованием, а не догадкой auditor'а).
+    События дедуплицируются по event id ДО разбора (окно D/D-1 может
+    вернуть одно событие дважды; в статистику оно попадает один раз).
+    Возвращает per-date диагностику {'events','with_odds','absent'}.
     """
     diag = {"events": 0, "with_odds": 0, "absent": 0}
     try:
         data = json.loads(body)
     except ValueError:
-        diag["absent"] = len(sched_rows) or 1
-        stats["odds_absent"] += diag["absent"]
-        print("ESPN {0}: odds_absent (bad json, scheduled={1})".format(
-            date, len(sched_rows)))
+        diag["absent"] = 1
+        stats["odds_absent"] += 1
+        print("ESPN {0}: odds_absent (bad json)".format(date))
         _health_once(HEALTH_PATH, {"event": "source_unavailable",
                                    "parser": "odds_espn",
                                    "detail": "parse: bad json {0}".format(date)})
         return diag
     events = data.get("events") or []
-    diag["events"] = len(events)
-    if not events:
-        diag["absent"] = len(sched_rows) or 1
-        stats["odds_absent"] += diag["absent"]
-        print("ESPN {0}: odds_absent (no events, scheduled={1})".format(
-            date, len(sched_rows)))
-        return diag
+    fresh = []
     for ev in events:
+        eid = ev.get("id") or ev.get("uid") or ""
+        if eid and eid in seen_ids:
+            continue
+        if eid:
+            seen_ids.add(eid)
+        fresh.append(ev)
+    diag["events"] = len(fresh)
+    if not fresh:
+        print("ESPN {0}: events=0 (all dup or none)".format(date))
+        return diag
+    for ev in fresh:
         comps = ev.get("competitions") or []
         if not comps:
             continue
@@ -186,43 +272,62 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
                      if c.get("homeAway") == "away"), None)
         if not home or not away:
             continue
-        home_name = ((home.get("team") or {}).get("displayName") or
+        home_espn = ((home.get("team") or {}).get("displayName") or
                      home.get("team", {}).get("name") or "")
-        away_name = ((away.get("team") or {}).get("displayName") or
+        away_espn = ((away.get("team") or {}).get("displayName") or
                      away.get("team", {}).get("name") or "")
         kickoff = comp.get("date") or ev.get("date") or ""
-        league = "NBA"
-        mk = odds_mod.match_key(league, kickoff, home_name, away_name)
-        mid = _find_match_id(sched_rows, home_name, away_name, kickoff)
-        if mid:
-            print("MATCHKEY {0} <-> {1}".format(mk, mid))
+        srow = _find_schedule_match(sched_rows, home_espn, away_espn)
+        if srow is not None:
+            # match_key от строки расписания — согласован с match_id
+            mk = odds_mod.match_key_from_schedule_row(srow)
+            print("MATCHKEY {0} <-> {1}".format(mk, srow.get("match_id")))
+        else:
+            # не нашли — считаем от ESPN-имён (не блокируем запись)
+            mk = odds_mod.match_key("NBA", kickoff,
+                                    _ru_alias(home_espn),
+                                    _ru_alias(away_espn))
+            print("ESPN {0} {1} vs {2}: UNLINKED (key from ESPN names)".format(
+                date, home_espn, away_espn))
         odds_list = comp.get("odds") or []
         if not odds_list:
             diag["absent"] += 1
             stats["odds_absent"] += 1
             print("ESPN {0} {1} vs {2}: odds_absent (no odds field)".format(
-                date, home_name, away_name))
+                date, home_espn, away_espn))
             continue
         o = odds_list[0]
-        home_ml = ((o.get("homeTeamOdds") or {}).get("moneyLine"))
-        away_ml = ((o.get("awayTeamOdds") or {}).get("moneyLine"))
+        home_odds_obj = o.get("homeTeamOdds") or {}
+        away_odds_obj = o.get("awayTeamOdds") or {}
+        home_ml = home_odds_obj.get("moneyLine")
+        away_ml = away_odds_obj.get("moneyLine")
         if home_ml is None or away_ml is None:
-            # только spread/total без moneyline -> h2h не найден
-            diag["absent"] += 1
-            stats["odds_absent"] += 1
-            print("ESPN {0} {1} vs {2}: odds_absent (no moneyline, "
-                  "odds fields: {3})".format(
-                      date, home_name, away_name,
-                      sorted(k for k in o.keys() if k != "odds")))
-            continue
+            # диагностика moneyline (п.3): видимые значения в лог
+            print("ESPN {0} {1} vs {2}: moneyline diagnostic "
+                  "moneyline={3!r} details={4!r} homeTeamOdds_keys={5} "
+                  "homeTeamOdds.moneyLine={6!r} awayTeamOdds.moneyLine={7!r}"
+                  .format(date, home_espn, away_espn,
+                          o.get("moneyline"), o.get("details"),
+                          sorted(home_odds_obj.keys()),
+                          home_odds_obj.get("moneyLine"),
+                          away_odds_obj.get("moneyLine")))
+            # moneyline может быть словарём {"home": "-160", "away": "+140"}
+            # или строкой "BOS -150" — пробуем разобрать
+            hm, am = _parse_moneyline_field(o, home_espn, away_espn)
+            if hm is None or am is None:
+                diag["absent"] += 1
+                stats["odds_absent"] += 1
+                print("ESPN {0} {1} vs {2}: odds_absent (no moneyline, "
+                      "spread/total only)".format(date, home_espn, away_espn))
+                continue
+            home_ml, away_ml = hm, am
         h_dec = odds_mod.american_to_decimal(home_ml)
         a_dec = odds_mod.american_to_decimal(away_ml)
         if h_dec is None or a_dec is None:
             diag["absent"] += 1
             stats["odds_absent"] += 1
-            print("ESPN {0} {1} vs {2}: odds_absent (bad moneyline "
-                  "{3}/{4})".format(date, home_name, away_name,
-                                    home_ml, away_ml))
+            print("ESPN {0} {1} vs {2}: odds_absent (bad moneyline {3}/{4})"
+                  .format(date, home_espn, away_espn, home_ml, away_ml))
             continue
         diag["with_odds"] += 1
         for side, val in (("home", h_dec), ("away", a_dec)):
@@ -250,12 +355,52 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
     return diag
 
 
+def _parse_moneyline_field(o: Dict, home_espn: str,
+                           away_espn: str) -> tuple:
+    """Пытается вытащить moneyline из o['moneyline'] (dict или строка).
+
+    Возвращает (home_ml, away_ml) или (None, None). Поддерживает:
+      {"home": "-160", "away": "+140"} (значения str/int);
+      "BOS -150" / "BOS -150, LAL +130" (ищем по токену команды).
+    """
+    ml = o.get("moneyline")
+    if isinstance(ml, dict):
+        h = ml.get("home")
+        a = ml.get("away")
+        if h is not None and a is not None:
+            return h, a
+        return None, None
+    if isinstance(ml, str) and ml.strip():
+        # "BOS -150" или "BOS -150, LAL +130"
+        parts = [p.strip() for p in ml.split(",") if p.strip()]
+        found = {}
+        for p in parts:
+            toks = p.split()
+            if len(toks) >= 2:
+                tag = toks[0]
+                val = toks[-1]
+                found[tag.upper()] = val
+        # сопоставляем тег с ESPN-именами (первые буквы)
+        def _tag(name: str) -> str:
+            words = [w for w in name.replace(".", " ").split() if w]
+            if len(words) >= 2:
+                return (words[0][0] + words[-1][0]).upper()
+            return words[0][:3].upper() if words else ""
+        h_tag = _tag(home_espn)
+        a_tag = _tag(away_espn)
+        if h_tag in found and a_tag in found:
+            return found[h_tag], found[a_tag]
+        if len(found) == 2:
+            vals = list(found.values())
+            return vals[0], vals[1]
+    return None, None
+
+
 def _find_match_id(sched_rows: List[Dict], home: str, away: str,
                    kickoff: str) -> Optional[str]:
-    for r in sched_rows:
-        if (r.get("home") == home and r.get("away") == away):
-            return r.get("match_id")
-    return None
+    """Совместимость: поиск match_id по ESPN-именам (алиас -> расписание)."""
+    srow = _find_schedule_match(sched_rows, home, away)
+    return srow.get("match_id") if srow else None
 
 
 def _kalshi_once(date: str, ts: str, stats: Dict) -> None:
@@ -320,6 +465,27 @@ def _polymarket_once(date: str, ts: str, stats: Dict) -> None:
         date, len(markets)))
 
 
+def _query_date(date: str, sched_rows: List[Dict], ts: str,
+                stats: Dict, seen_ids: set, breakdown: Dict) -> None:
+    """Один опрос ESPN за дату (с диагностикой и дедупом по event id)."""
+    url = ESPN_URL_TEMPLATE.format(date=date.replace("-", ""))
+    absent_before = stats["odds_absent"]
+    try:
+        status, body = _fetch(url)
+    except Exception as exc:
+        stats["odds_absent"] += 1
+        breakdown["espn"] += 1
+        _health_once(HEALTH_PATH, {"event": "source_unavailable",
+                                   "parser": "odds_espn",
+                                   "detail": "fetch {0}: {1!r}".format(
+                                       date, exc)[:300]})
+        print("ESPN {0}: odds_absent (fetch-failed {1!r})".format(date, exc))
+        return
+    _write_raw(ts, "espn", url, status, body, date)
+    _extract_espn_odds(body, date, sched_rows, ts, stats, seen_ids)
+    breakdown["espn"] += stats["odds_absent"] - absent_before
+
+
 def run_once() -> Dict:
     t0 = time.time()
     ts = utcnow()
@@ -328,32 +494,18 @@ def run_once() -> Dict:
              "sources_total": 3}
     breakdown = {"espn": 0, "kalshi": 0, "polymarket": 0}
     dates = _schedule_dates()
-    by_date = _schedule_rows_by_date()
-    matches_observed = sum(len(v) for v in by_date.values())
+    sched_rows = _schedule_rows()
+    matches_observed = len(sched_rows)
+    seen_ids = set()
     if not dates:
         print("ODDS: no schedule dates")
     for date in dates:
-        url = ESPN_URL_TEMPLATE.format(date=date.replace("-", ""))
-        sched_rows = by_date.get(date, [])
-        absent_before = stats["odds_absent"]
-        try:
-            status, body = _fetch(url)
-        except Exception as exc:
-            n_absent = len(sched_rows) or 1
-            stats["odds_absent"] += n_absent
-            breakdown["espn"] += n_absent
-            _health_once(HEALTH_PATH, {"event": "source_unavailable",
-                                       "parser": "odds_espn",
-                                       "detail": "fetch {0}: {1!r}".format(
-                                           date, exc)[:300]})
-            print("ESPN {0}: odds_absent (fetch-failed {1!r}, scheduled={2})".format(
-                date, exc, len(sched_rows)))
-            _kalshi_once(date, ts, stats)
-            _polymarket_once(date, ts, stats)
-            continue
-        _write_raw(ts, "espn", url, status, body, date)
-        _extract_espn_odds(body, date, sched_rows, ts, stats)
-        breakdown["espn"] += stats["odds_absent"] - absent_before
+        # п.2: ESPN фильтрует по ET-дате; опрашиваем D и D-1,
+        # дедуп по event id до разбора (одно событие — один раз).
+        _query_date(date, sched_rows, ts, stats, seen_ids, breakdown)
+        prev = _prev_date(date)
+        if prev:
+            _query_date(prev, sched_rows, ts, stats, seen_ids, breakdown)
         before2 = stats["odds_absent"]
         _kalshi_once(date, ts, stats)
         breakdown["kalshi"] += stats["odds_absent"] - before2
@@ -389,6 +541,16 @@ def run_once() -> Dict:
         breakdown["polymarket"])
     print(res["summary"])
     return res
+
+
+def _prev_date(date: str) -> Optional[str]:
+    """YYYY-MM-DD -> предыдущая дата (UTC); битая -> None."""
+    try:
+        dt = datetime.strptime(date, "%Y-%m-%d")
+    except ValueError:
+        return None
+    from datetime import timedelta
+    return (dt - timedelta(days=1)).strftime("%Y-%m-%d")
 
 
 def _hb_age_hours(path: str) -> float:
