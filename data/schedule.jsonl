@@ -1,21 +1,57 @@
+{"away": "Нью-Йорк", "home": "Кливленд", "kickoff": "2026-12-22T00:00:00Z", "league": "NBA", "match_id": "nba-20261222-klivlend-nyu-york"}
 {"away": "Сакраменто", "home": "Орландо", "kickoff": "2026-12-22T00:00:00Z", "league": "NBA", "match_id": "nba-20261222-orlando-sakramento"}
 {"away": "Филадельфия", "home": "Шарлотт", "kickoff": "2026-12-22T00:00:00Z", "league": "NBA", "match_id": "nba-20261222-sharlott-filadelfiya"}
 {"away": "Портленд", "home": "Бруклин", "kickoff": "2026-12-22T00:30:00Z", "league": "NBA", "match_id": "nba-20261222-bruklin-portlend"}
 {"away": "Чикаго", "home": "Майами", "kickoff": "2026-12-22T00:30:00Z", "league": "NBA", "match_id": "nba-20261222-mayami-chikago"}
 {"away": "Финикс", "home": "Миннесота", "kickoff": "2026-12-22T01:00:00Z", "league": "NBA", "match_id": "nba-20261222-minnesota-finiks"}
+{"away": "Мемфис", "home": "Новый Орлеан", "kickoff": "2026-12-22T01:00:00Z", "league": "NBA", "match_id": "nba-20261222-novyy-orlean-memfis"}
+{"away": "Милуоки", "home": "Сан-Антонио", "kickoff": "2026-12-22T01:00:00Z", "league": "NBA", "match_id": "nba-20261222-san-antonio-miluoki"}
 {"away": "Индиана", "home": "Лейкерс", "kickoff": "2026-12-22T03:00:00Z", "league": "NBA", "match_id": "nba-20261222-leykers-indiana"}
 {"away": "Денвер", "home": "Клипперс", "kickoff": "2026-12-22T03:30:00Z", "league": "NBA", "match_id": "nba-20261222-klippers-denver"}
+{"away": "Торонто", "home": "Вашингтон", "kickoff": "2026-12-23T00:00:00Z", "league": "NBA", "match_id": "nba-20261223-vashington-toronto"}
 {"away": "Детройт", "home": "Оклахома", "kickoff": "2026-12-23T01:00:00Z", "league": "NBA", "match_id": "nba-20261223-oklakhoma-detroyt"}
+{"away": "Даллас", "home": "Голден Стейт", "kickoff": "2026-12-23T03:30:00Z", "league": "NBA", "match_id": "nba-20261223-golden-steyt-dallas"}
 {"away": "Детройт", "home": "Атланта", "kickoff": "2026-12-24T00:00:00Z", "league": "NBA", "match_id": "nba-20261224-atlanta-detroyt"}
 {"away": "Шарлотт", "home": "Орландо", "kickoff": "2026-12-24T00:00:00Z", "league": "NBA", "match_id": "nba-20261224-orlando-sharlott"}
+{"away": "Кливленд", "home": "Вашингтон", "kickoff": "2026-12-24T00:00:00Z", "league": "NBA", "match_id": "nba-20261224-vashington-klivlend"}
 {"away": "Портленд", "home": "Бостон", "kickoff": "2026-12-24T00:30:00Z", "league": "NBA", "match_id": "nba-20261224-boston-portlend"}
+{"away": "Сан-Антонио", "home": "Бруклин", "kickoff": "2026-12-24T00:30:00Z", "league": "NBA", "match_id": "nba-20261224-bruklin-san-antonio"}
 {"away": "Хьюстон", "home": "Филадельфия", "kickoff": "2026-12-24T00:30:00Z", "league": "NBA", "match_id": "nba-20261224-filadelfiya-khyuston"}
 {"away": "Чикаго", "home": "Майами", "kickoff": "2026-12-24T00:30:00Z", "league": "NBA", "match_id": "nba-20261224-mayami-chikago"}
+{"away": "Юта", "home": "Нью-Йорк", "kickoff": "2026-12-24T00:30:00Z", "league": "NBA", "match_id": "nba-20261224-nyu-york-yuta"}
 {"away": "Торонто", "home": "Мемфис", "kickoff": "2026-12-24T01:00:00Z", "league": "NBA", "match_id": "nba-20261224-memfis-toronto"}
 {"away": "Миннесота", "home": "Милуоки", "kickoff": "2026-12-24T01:00:00Z", "league": "NBA", "match_id": "nba-20261224-miluoki-minnesota"}
+{"away": "Оклахома", "home": "Новый Орлеан", "kickoff": "2026-12-24T01:00:00Z", "league": "NBA", "match_id": "nba-20261224-novyy-orlean-oklakhoma"}
 {"away": "Индиана", "home": "Финикс", "kickoff": "2026-12-24T02:00:00Z", "league": "NBA", "match_id": "nba-20261224-finiks-indiana"}
 {"away": "Денвер", "home": "Лейкерс", "kickoff": "2026-12-24T03:00:00Z", "league": "NBA", "match_id": "nba-20261224-leykers-denver"}
 {"away": "Даллас", "home": "Сакраменто", "kickoff": "2026-12-24T03:00:00Z", "league": "NBA", "match_id": "nba-20261224-sakramento-dallas"}
+{"away": "Голден Стейт", "home": "Клипперс", "kickoff": "2026-12-24T03:30:00Z", "league": "NBA", "match_id": "nba-20261224-klippers-golden-steyt"}
+{"away": "Сан-Антонио", "home": "Нью-Йорк", "kickoff": "2026-12-25T17:00:00Z", "league": "NBA", "match_id": "nba-20261225-nyu-york-san-antonio"}
 {"away": "Майами", "home": "Бостон", "kickoff": "2026-12-25T19:30:00Z", "league": "NBA", "match_id": "nba-20261225-boston-mayami"}
 {"away": "Филадельфия", "home": "Лейкерс", "kickoff": "2026-12-25T22:00:00Z", "league": "NBA", "match_id": "nba-20261225-leykers-filadelfiya"}
 {"away": "Оклахома", "home": "Миннесота", "kickoff": "2026-12-26T01:00:00Z", "league": "NBA", "match_id": "nba-20261226-minnesota-oklakhoma"}
+{"away": "Денвер", "home": "Голден Стейт", "kickoff": "2026-12-26T03:30:00Z", "league": "NBA", "match_id": "nba-20261226-golden-steyt-denver"}
+{"away": "Портленд", "home": "Вашингтон", "kickoff": "2026-12-26T18:00:00Z", "league": "NBA", "match_id": "nba-20261226-vashington-portlend"}
+{"away": "Шарлотт", "home": "Атланта", "kickoff": "2026-12-26T20:30:00Z", "league": "NBA", "match_id": "nba-20261226-atlanta-sharlott"}
+{"away": "Индиана", "home": "Юта", "kickoff": "2026-12-26T22:00:00Z", "league": "NBA", "match_id": "nba-20261226-yuta-indiana"}
+{"away": "Новый Орлеан", "home": "Бруклин", "kickoff": "2026-12-26T23:00:00Z", "league": "NBA", "match_id": "nba-20261226-bruklin-novyy-orlean"}
+{"away": "Торонто", "home": "Орландо", "kickoff": "2026-12-27T00:00:00Z", "league": "NBA", "match_id": "nba-20261227-orlando-toronto"}
+{"away": "Детройт", "home": "Чикаго", "kickoff": "2026-12-27T01:00:00Z", "league": "NBA", "match_id": "nba-20261227-chikago-detroyt"}
+{"away": "Финикс", "home": "Даллас", "kickoff": "2026-12-27T01:00:00Z", "league": "NBA", "match_id": "nba-20261227-dallas-finiks"}
+{"away": "Мемфис", "home": "Клипперс", "kickoff": "2026-12-27T03:30:00Z", "league": "NBA", "match_id": "nba-20261227-klippers-memfis"}
+{"away": "Оклахома", "home": "Хьюстон", "kickoff": "2026-12-27T20:30:00Z", "league": "NBA", "match_id": "nba-20261227-khyuston-oklakhoma"}
+{"away": "Вашингтон", "home": "Кливленд", "kickoff": "2026-12-27T23:00:00Z", "league": "NBA", "match_id": "nba-20261227-klivlend-vashington"}
+{"away": "Шарлотт", "home": "Майами", "kickoff": "2026-12-27T23:00:00Z", "league": "NBA", "match_id": "nba-20261227-mayami-sharlott"}
+{"away": "Бруклин", "home": "Нью-Йорк", "kickoff": "2026-12-27T23:00:00Z", "league": "NBA", "match_id": "nba-20261227-nyu-york-bruklin"}
+{"away": "Милуоки", "home": "Орландо", "kickoff": "2026-12-27T23:00:00Z", "league": "NBA", "match_id": "nba-20261227-orlando-miluoki"}
+{"away": "Юта", "home": "Сакраменто", "kickoff": "2026-12-27T23:00:00Z", "league": "NBA", "match_id": "nba-20261227-sakramento-yuta"}
+{"away": "Портленд", "home": "Детройт", "kickoff": "2026-12-28T00:00:00Z", "league": "NBA", "match_id": "nba-20261228-detroyt-portlend"}
+{"away": "Атланта", "home": "Сан-Антонио", "kickoff": "2026-12-28T00:00:00Z", "league": "NBA", "match_id": "nba-20261228-san-antonio-atlanta"}
+{"away": "Индиана", "home": "Денвер", "kickoff": "2026-12-28T01:00:00Z", "league": "NBA", "match_id": "nba-20261228-denver-indiana"}
+{"away": "Миннесота", "home": "Голден Стейт", "kickoff": "2026-12-28T01:30:00Z", "league": "NBA", "match_id": "nba-20261228-golden-steyt-minnesota"}
+{"away": "Филадельфия", "home": "Клипперс", "kickoff": "2026-12-28T02:00:00Z", "league": "NBA", "match_id": "nba-20261228-klippers-filadelfiya"}
+{"away": "Мемфис", "home": "Лейкерс", "kickoff": "2026-12-28T02:00:00Z", "league": "NBA", "match_id": "nba-20261228-leykers-memfis"}
+{"away": "Новый Орлеан", "home": "Торонто", "kickoff": "2026-12-29T00:30:00Z", "league": "NBA", "match_id": "nba-20261229-toronto-novyy-orlean"}
+{"away": "Кливленд", "home": "Бостон", "kickoff": "2026-12-29T01:00:00Z", "league": "NBA", "match_id": "nba-20261229-boston-klivlend"}
+{"away": "Голден Стейт", "home": "Финикс", "kickoff": "2026-12-29T02:00:00Z", "league": "NBA", "match_id": "nba-20261229-finiks-golden-steyt"}
+{"away": "Миннесота", "home": "Денвер", "kickoff": "2026-12-29T03:30:00Z", "league": "NBA", "match_id": "nba-20261229-denver-minnesota"}
