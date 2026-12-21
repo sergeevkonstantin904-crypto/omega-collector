@@ -65,57 +65,97 @@ K3.5 4B-fix4:
      источников. odds_log и heartbeat НЕ троттлятся — там каждая строка
      нужна.
 
-K3.5 4B-step1 (ТЗ 0.5/0.6, разведка структуры рынков; шаг 2 — mapping):
-  В лог печатаются СЭМПЛЫ фактических объектов рынков Kalshi и
-  Polymarket (не более 3 на дату; даты с уже напечатанной структурой
-  скипаются по флагу "структура уже печаталась"), поля цены — целиком,
-  и ОДИН объект ЦЕЛИКОМ (json.dumps(..., ensure_ascii=False)[:2000])
-  первого рынка первого ненулевого ответа за цикл (один раз за прогон,
-  не на каждую дату). В odds_log при этом ничего не пишется — это
-  разведка. raw-троттлинг, sources_ok, heartbeat не затронуты.
+K3.5 4B-step1 (разведка структуры рынков):
+  СЭМПЛЫ фактических объектов рынков Kalshi и Polymarket (не более 3
+  на дату; даты с уже напечатанной структурой скипаются по флагу),
+  поля цены целиком, ОДИН объект ЦЕЛИКОМ ([:2000]) первого рынка
+  первого ненулевого ответа за цикл (один раз за прогон). В odds_log
+  ничего не пишется — разведка.
 
-K3.5 4B-step2 (разведка правильных эндпоинтов, одна итерация):
-  По выводам step1: (а) все 30 рынков series KXNBA — фьючерсы на
-  чемпиона-2027 (KXNBA-27-WAS), матча там нет; (б) Polymarket без тега
-  отдаёт случайные рынки. Разведка точечная, ОДИН РАЗ ЗА ПРОГОН (не за
-  дату). step2-fix: _poly_nba_probe защищён ОДНИМ флагом
+K3.5 4B-step2 (разведка правильных эндпоинтов):
+  По выводам step1. Разведка точечная, ОДИН РАЗ ЗА ПРОГОН (не за дату).
+  step2-fix: _poly_nba_probe защищён ОДНИМ флагом
   printed_flags["poly_nba"] на ВЕСЬ остаток функции.
 
-K3.5 4B-step3 (прямые запросы по сериям/тегам, одна итерация):
-  Выводы step2: (а) Kalshi /events?limit=50 — прогнозные рынки без
-  матчей NBA; сэмпл KXELONMARS-99 нерелевантен (эвристика "первый
-  не-KXNBA" ошибочна — СНЯТА); (б) Polymarket: теги в объектах есть
-  (массив tags с slug), API режет limit до 100 ("POLY: got 100"), NBA
-  в неотфильтрованной выборке нет.
-  Разведка:
-    1) KALSHI (_kalshi_series_probe, переименовано из
-       _kalshi_events_probe; эвристика "первый не-KXNBA" удалена):
-       a) fetch /trade-api/v2/markets?series_ticker=KXNBAGAME&status=open
-          &limit=200 -> "KALSHI-GAME-COUNT: N". Если N>0 — сэмпл 2
-          первых объектов: ticker, title, yes_bid_dollars,
-          yes_ask_dollars ("KALSHI-GAME-SAMPLE ...") — искомая серия
-          матчей.
-       b) Если N=0 или fetch-ошибка — fallback: fetch
-          /trade-api/v2/series?limit=1000, отфильтровать series_ticker
-          (или ticker) содержащие "NBA" (без регистра), напечатать
-          "KALSHI-SERIES-NBA: t1, t2, ..." (до 20 штук) — по нему
-          возьмём правильный тикер серии.
-       c) Старый запрос markets?series_ticker=KXNBA ОСТАЁТСЯ как был
-          (sources_ok); _kalshi_once меняется только вызовом probe.
-    2) POLYMARKET (_poly_nba_probe; фильтр на стороне запроса):
-       a) запрос разведки: /events?closed=false&tag_slug=nba&limit=50
-          -> "POLY-TAG-NBA: N events"; если N>0 — первые 3 объекта:
-          title, slug, и если есть markets — число markets. Если
-          fetch-failed или N=0 — напечатать факт и попробовать
-          /markets?closed=false&tag_slug=nba&limit=100:
-          "POLY-TAG-MKTS: N" + сэмпл первых 2 (slug, question,
-          outcomePrices, bestBid, bestAsk).
-       b) Старый безтеговый запрос markets?closed=false&limit=500
-          оставлен (sources_ok); локальный POLY-NBA-фильтр по
-          _POLY_NBA_TEAM_MARKERS УДАЛЁН (доказал отсутствие
-          результата, тег-фильтр заменяет его). "POLY: got N" оставлен.
-       c) Всё по-прежнему один раз за прогон (флаги); raw-троттлинг и
-          прочее не тронуты.
+K3.5 4B-step3 (прямые запросы по сериям/тегам):
+  (а) Kalshi /events?limit=50 — прогнозные рынки без матчей NBA;
+  эвристика "первый не-KXNBA" снята; (б) Polymarket тег nba — фьючерсы.
+  KALSHI-GAME-COUNT по KXNBAGAME; fallback /series?limit=1000 (фильтр
+  'NBA') -> KALSHI-SERIES-NBA; POLY-TAG-NBA (events?tag_slug=nba) +
+  fallback markets?tag_slug=nba; локальный фильтр _POLY_NBA_TEAM_MARKERS
+  удалён.
+
+K3.5 4B-step4 (KALSHI MAPPING + Polymarket разведка игр, одна итерация):
+  Серия KXNBAGAME найдена (56 рынков; тикер
+  KXNBAGAME-26DEC23GSWLAC-LAC = дата 2026-12-23 + три-коды + сторона).
+  1) KALSHI MAPPING (первые живые кэфы от второго источника):
+     a) разбор тикера регуляркой:
+        ^KXNBAGAME-(\d{2})([A-Z]{3})(\d{2})([A-Z]+)-([A-Z]+)$
+        G1=YY (20YY), G2=MON (JAN..DEC), G3=DD, G4=пара три-кодов
+        (например GSWLAC), G5=чья победа рынок (три-код стороны).
+     b) TRICODE_RU — NBA-стандарт (сверен с SCHED_NORM); три-код вне
+        таблицы -> "KALSHI-UNKNOWN-TRICODE: XXX" (не валидируем).
+     c) привязка: team1/team2 из три-кодов -> TRICODE_RU -> norm_team
+        -> _find_schedule_match(sched_rows, team1_ru, team2_ru). Если
+        матч найден — side suffix определяет сторону: если suffix ==
+        три-код home команды -> side "home"; иначе (== away) -> "away".
+        Каждая строка odds_log пишется по своей паре рынок+сторона.
+        Если матч не найден (вне окна расписания) — НЕ пишем, печатаем
+        "KALSHI-SKIP {ticker}: outside schedule window" (счётчик).
+     d) цена: yes_bid_dollars -> float p (0<p<=1); decimal =
+        round(1.0/p, 4). market_status="open" (рынки отфильтрованы
+        status=open). Строка: {match_key (от расписания), ts,
+        source:"kalshi", source_feed_id:ticker, market:"h2h",
+        odds:decimal, side:"home"/"away", market_status:"open",
+        betDelay:None, suspendReason:None, price_class:"observed",
+        field_source:"api", schema_version, resolution_seconds}.
+        yes_bid — консервативная наблюдаемая цена (price_class=observed);
+        yes_ask не используем, mid не выдумываем.
+     e) объём: пишем ТОЛЬКО рынки, чья дата входит в окно
+        _schedule_dates() (иначе за цикл — сотни строк по 56 матчам
+        на неделю вперёд). Диагностика один раз за прогон:
+        "KALSHI-MAP: written=N skipped=M unknown_tricodes=K".
+     f) probe больше не печатает GAME-SAMPLE; fallback /series оставлен
+        НА ОДИН прогон (если KXNBAGAME вдруг N=0 — печатается
+        KALSHI-SERIES-NBA как раньше; после первого успешного mapping
+        fallback можно удалить целиком).
+  2) POLYMARKET — разведка игр внутри тега (один раз за прогон):
+     a) из 50 событий tag_slug=nba ЛОКАЛЬНО отфильтровать события, чей
+        slug содержит "vs" ИЛИ дату YYYY-MM-DD; для совпавших (до 5):
+        "POLY-GAME-HIT: slug=... title=... markets=N" + если есть
+        markets — по первому рынку: question, outcomePrices, bestBid,
+        bestAsk.
+     b) если ничего — "POLY-GAME: none-in-tag-50" (факт).
+     c) сэмплы фьючерсов POLY-TAG-NBA больше не печатаются; строка
+        "POLY-TAG-NBA: N events" оставлена.
+  3) ESPN, sources_ok, heartbeat, raw-троттлинг, SHA-цепочка — не
+     тронуты.
+
+K3.5 4B-step4-fix (фильтр дат в Kalshi mapping — ОБЯЗАТЕЛЬНО):
+  Дата в тикере KXNBAGAME — ET (26DEC23 = 2026-12-23), а окно
+  schedule_dates — по kickoff в UTC. Поздние матчи (22:00 ET = 03:00
+  UTC следующего дня) дают ET-дату на день МЕНЬШЕ UTC-даты расписания
+  и уходили в "outside schedule window" — терялась половина матчей.
+  Правка в _kalshi_series_probe:
+    1) проверка `if date_iso not in schedule_dates: skip` УБРАНА
+       целиком (объём и так ограничен: _find_schedule_match ищет
+       только по строкам окна расписания; рынки за его пределами матч
+       не найдут).
+    2) дизамбигуация по дате: собрать ВСЕ строки расписания, где
+       {norm(home), norm(away)} == {ru1, ru2} (порядок home/away мог
+       не совпасть) — helper _find_schedule_matches_all; из совпавших
+       выбрать строку, чья _date_iso(kickoff) входит в
+       {date_iso, date_iso + 1 день} (UTC-дата равна ET-дате или на
+       день больше). Если ни одна не входит в допуск — взять первую
+       совпавшую и печатать
+       "KALSHI-DATE-MISMATCH {ticker}: sched={d} ticker={date_iso}"
+       (не валит; счётчик mismatches). Если совпадений по именам нет —
+       KALSHI-SKIP как раньше.
+    3) остальное (цена, side, запись, TRICODE_RU, UNKNOWN-TRICODE) —
+       без изменений. В KALSHI-MAP добавлен счётчик:
+       written=N skipped=M unknown_tricodes=K mismatches=C.
+    4) schedule_dates как параметр probe больше не нужен (оставлен
+       неиспользуемым в сигнатуре для совместимости вызова).
 
 TODO(следующий мажорный фикс, НЕ делать сейчас):
   - heartbeat.jsonl растёт на ~288 строк/день без ротации — добавить
@@ -137,6 +177,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import urllib.request
@@ -220,6 +261,34 @@ ALIAS_EN_RU = {
     "Sacramento Kings": "Сакраменто",
     "LA Clippers": "Клипперс",
 }
+
+# K3.5 4B-step4: NBA-трикоды -> краткое русское имя как в schedule.jsonl.
+# Сверено с SCHED_NORM. Трикод вне таблицы -> KALSHI-UNKNOWN-TRICODE.
+TRICODE_RU = {
+    "ATL": "Атланта", "BOS": "Бостон", "BKN": "Бруклин",
+    "CHA": "Шарлотт", "CHI": "Чикаго", "CLE": "Кливленд",
+    "DAL": "Даллас", "DEN": "Денвер", "DET": "Детройт",
+    "GSW": "Голден Стейт", "HOU": "Хьюстон", "IND": "Индиана",
+    "LAC": "Клипперс", "LAL": "Лейкерс", "MEM": "Мемфис",
+    "MIA": "Майами", "MIL": "Милуоки", "MIN": "Миннесота",
+    "NOP": "Новый Орлеан", "NYK": "Нью-Йорк", "OKC": "Оклахома",
+    "ORL": "Орландо", "PHI": "Филадельфия", "POR": "Портленд",
+    "SAS": "Сан-Антонио", "SAC": "Сакраменто", "TOR": "Торонто",
+    "UTA": "Юта", "WAS": "Вашингтон",
+}
+
+# Регулярка тикера KXNBAGAME: YY + MON + DD + пара три-кодов + сторона.
+_KALSHI_TICKER_RE = re.compile(
+    r"^KXNBAGAME-(\d{2})([A-Z]{3})(\d{2})([A-Z]+)-([A-Z]+)$")
+
+_MONTHS = {
+    "JAN": "01", "FEB": "02", "MAR": "03", "APR": "04", "MAY": "05",
+    "JUN": "06", "JUL": "07", "AUG": "08", "SEP": "09", "OCT": "10",
+    "NOV": "11", "DEC": "12",
+}
+
+# Маркеры игр Polymarket внутри тега nba: 'vs' или дата YYYY-MM-DD.
+_POLY_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def utcnow() -> str:
@@ -364,6 +433,33 @@ def _find_schedule_match(sched_rows: List[Dict], home_espn: str,
         if rh and ra and {rh, ra} == {nh, na}:
             return r
     return None
+
+
+def _find_schedule_matches_all(sched_rows: List[Dict], ru1: str,
+                               ru2: str) -> List[Dict]:
+    """step4-fix: ВСЕ строки расписания, где {norm(home), norm(away)} ==
+    {norm(ru1), norm(ru2)} (порядок home/away мог не совпасть)."""
+    n1 = _norm_sched_name(ru1)
+    n2 = _norm_sched_name(ru2)
+    if not n1 or not n2:
+        return []
+    out = []
+    for r in sched_rows:
+        rh = _norm_sched_name(r.get("home"))
+        ra = _norm_sched_name(r.get("away"))
+        if rh and ra and {rh, ra} == {n1, n2}:
+            out.append(r)
+    return out
+
+
+def _next_date(date_iso: str) -> str:
+    """YYYY-MM-DD -> следующий день; битая -> ''."""
+    try:
+        dt = datetime.strptime(date_iso, "%Y-%m-%d")
+    except (ValueError, TypeError):
+        return ""
+    from datetime import timedelta
+    return (dt + timedelta(days=1)).strftime("%Y-%m-%d")
 
 
 def _ml_side(side_obj) -> tuple:
@@ -560,64 +656,180 @@ def _find_match_id(sched_rows: List[Dict], home: str, away: str,
     return srow.get("match_id") if srow else None
 
 
-# ---- step3: прямые запросы по сериям/тегам (один раз за прогон) ----
+# ---- step4: KALSHI MAPPING (тикер -> match_key -> odds_log) ----
 
-def _kalshi_series_probe(printed_flags: Dict) -> Optional[str]:
-    """KALSHI-GAME-COUNT по серии KXNBAGAME + сэмпл 2 рынков.
+def _parse_kalshi_ticker(ticker: str):
+    """^KXNBAGAME-YY MON DD <pair>-<side> -> (date_iso, pair, side) | None.
 
-    Если N=0 или fetch-ошибка — fallback: /series?limit=1000, фильтр
-    series_ticker/ticker с 'NBA' (без регистра) -> KALSHI-SERIES-NBA.
-    Эвристика "первый не-KXNBA event" удалена (step2 показал
-    нерелевантность: KXELONMARS-99). Один раз за прогон.
+    side — три-код стороны, чья победа рынок. pair — 6 букв (два
+    три-кода). date_iso = 20YY-MM-DD (ET-дата тикера). None — тикер
+    не матчевый.
+    """
+    m = _KALSHI_TICKER_RE.match(ticker or "")
+    if not m:
+        return None
+    yy, mon, dd, pair, side = m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
+    mm = _MONTHS.get(mon)
+    if not mm:
+        return None
+    return ("20{0}-{1}-{2}".format(yy, mm, dd), pair, side)
+
+
+def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
+                         sched_rows: List[Dict],
+                         schedule_dates: set = None) -> Optional[int]:
+    """KALSHI MAPPING: KXNBAGAME -> odds_log (yes_bid_dollars -> decimal).
+
+    Один раз за прогон. Возвращает число записанных строк (или None,
+    если probe уже выполнялся). Диагностика:
+      KALSHI-MAP: written=N skipped=M unknown_tricodes=K mismatches=C
+      KALSHI-SKIP {ticker}: outside schedule window
+      KALSHI-UNKNOWN-TRICODE: XXX
+      KALSHI-DATE-MISMATCH {ticker}: sched={d} ticker={date_iso}
+    Fallback /series оставлен на один прогон (только если KXNBAGAME N=0).
+
+    step4-fix: дата тикера — ET, окно расписания — UTC. Проверка
+    `date_iso in schedule_dates` УБРАНА; вместо неё — _find_schedule_
+    matches_all + дизамбигуация по {date_iso, date_iso+1д} (UTC-дата
+    равна ET-дате или на день больше). Ни одна не входит в допуск ->
+    первая совпавшая + KALSHI-DATE-MISMATCH (не валит).
+    schedule_dates больше не используется (оставлен в сигнатуре для
+    совместимости вызова).
     """
     if printed_flags.get("kalshi_series"):
         return None
     printed_flags["kalshi_series"] = True
-    n = 0
     markets = []
     try:
         status, body = _fetch(KALSHI_GAME_URL)
         data = json.loads(body)
         markets = data.get("markets") or []
-        n = len(markets)
     except Exception as exc:
         print("KALSHI-GAME-COUNT: fetch-failed {0!r}".format(exc))
-        n = 0
-    print("KALSHI-GAME-COUNT: {0}".format(n))
-    if n > 0:
-        for m in markets[:2]:
-            print("KALSHI-GAME-SAMPLE: ticker={0!r} title={1!r} "
-                  "yes_bid_dollars={2!r} yes_ask_dollars={3!r}".format(
-                      m.get("ticker"), m.get("title"),
-                      m.get("yes_bid_dollars"), m.get("yes_ask_dollars")))
-        return markets[0].get("ticker")
-    # fallback: /series?limit=1000, фильтр по 'NBA'
-    try:
-        status, body = _fetch(KALSHI_SERIES_URL)
-        data = json.loads(body)
-        series = data.get("series") or data.get("data") or []
-    except Exception as exc:
-        print("KALSHI-SERIES-NBA: fetch-failed {0!r}".format(exc))
-        return None
-    nba = []
-    for s in series:
-        if not isinstance(s, dict):
+        markets = []
+    print("KALSHI-GAME-COUNT: {0}".format(len(markets)))
+    if not markets:
+        # fallback на один прогон (если KXNBAGAME вдруг N=0)
+        try:
+            status, body = _fetch(KALSHI_SERIES_URL)
+            data = json.loads(body)
+            series = data.get("series") or data.get("data") or []
+        except Exception as exc:
+            print("KALSHI-SERIES-NBA: fetch-failed {0!r}".format(exc))
+            series = []
+        nba = []
+        for s in series:
+            if not isinstance(s, dict):
+                continue
+            t = (s.get("series_ticker") or s.get("ticker") or "")
+            if "nba" in t.lower():
+                nba.append(t)
+        print("KALSHI-SERIES-NBA: " + ", ".join(nba[:20]))
+        return 0
+    written = 0
+    skipped = 0
+    unknown_tricodes = 0
+    mismatches = 0
+    for m in markets:
+        ticker = m.get("ticker") or ""
+        parsed = _parse_kalshi_ticker(ticker)
+        if parsed is None:
+            skipped += 1
             continue
-        t = (s.get("series_ticker") or s.get("ticker") or "")
-        if "nba" in t.lower():
-            nba.append(t)
-    print("KALSHI-SERIES-NBA: " + ", ".join(nba[:20]))
-    return nba[0] if nba else None
+        date_iso, pair, side_code = parsed
+        if len(pair) != 6:
+            skipped += 1
+            continue
+        code1, code2 = pair[:3], pair[3:]
+        ru1 = TRICODE_RU.get(code1)
+        ru2 = TRICODE_RU.get(code2)
+        for c in (code1, code2):
+            if c not in TRICODE_RU:
+                unknown_tricodes += 1
+                print("KALSHI-UNKNOWN-TRICODE: {0}".format(c))
+        if ru1 is None or ru2 is None:
+            skipped += 1
+            continue
+        if side_code not in TRICODE_RU:
+            unknown_tricodes += 1
+            print("KALSHI-UNKNOWN-TRICODE: {0}".format(side_code))
+            skipped += 1
+            continue
+        # step4-fix: все совпадения по именам (без фильтра по дате)
+        matches = _find_schedule_matches_all(sched_rows, ru1, ru2)
+        if not matches:
+            skipped += 1
+            print("KALSHI-SKIP {0}: outside schedule window".format(ticker))
+            continue
+        # дизамбигуация по дате: UTC-дата == ET-дате или на день больше
+        allowed = {date_iso, _next_date(date_iso)}
+        srow = None
+        for r in matches:
+            d = odds_mod._date_iso(r.get("kickoff") or "")
+            if d in allowed:
+                srow = r
+                break
+        if srow is None:
+            srow = matches[0]
+            mismatches += 1
+            d = odds_mod._date_iso(srow.get("kickoff") or "")
+            print("KALSHI-DATE-MISMATCH {0}: sched={1} ticker={2}".format(
+                ticker, d, date_iso))
+        # сторона: side_code == три-код home команды -> home, иначе away
+        home_ru = srow.get("home") or ""
+        if TRICODE_RU.get(side_code) == home_ru:
+            side = "home"
+        else:
+            side = "away"
+        p = m.get("yes_bid_dollars")
+        try:
+            p = float(p)
+        except (TypeError, ValueError):
+            skipped += 1
+            continue
+        if not (0 < p <= 1):
+            skipped += 1
+            continue
+        decimal = round(1.0 / p, 4)
+        mk = odds_mod.match_key_from_schedule_row(srow)
+        row = {
+            "match_key": mk,
+            "ts": ts,
+            "source": "kalshi",
+            "source_feed_id": ticker,
+            "market": "h2h",
+            "odds": decimal,
+            "side": side,
+            "market_status": "open",
+            "betDelay": None,
+            "suspendReason": None,
+            "price_class": "observed",
+            "field_source": "api",
+            "schema_version": odds_mod.SCHEMA_VERSION,
+            "resolution_seconds": odds_mod.RESOLUTION_SECONDS,
+        }
+        odds_mod.append_odds(ODDS_PATH, row)
+        written += 1
+        stats["odds_rows"] += 1
+    print("KALSHI-MAP: written={0} skipped={1} unknown_tricodes={2} "
+          "mismatches={3}".format(written, skipped, unknown_tricodes,
+                                  mismatches))
+    return written
 
+
+# ---- step4: POLYMARKET разведка игр внутри тега (один раз за прогон) ----
 
 def _poly_nba_probe(markets: List[Dict], printed_flags: Dict,
                     stats: Dict) -> None:
-    """POLY-TAG-NBA (events?tag_slug=nba) + fallback markets?tag_slug=nba.
+    """POLY-TAG-NBA (events?tag_slug=nba): N events + разведка игр.
 
-    Всё под ОДНИМ флагом printed_flags["poly_nba"] (не чаще одного раза
-    за прогон). Локальный фильтр _POLY_NBA_TEAM_MARKERS удалён
-    (доказал отсутствие результата; тег-фильтр заменяет его).
-    "POLY: got N" оставлен как факт (API режет limit до 100).
+    Из 50 событий локально отфильтровываются события, чей slug содержит
+    'vs' ИЛИ дату YYYY-MM-DD; для совпавших (до 5) — POLY-GAME-HIT
+    (slug, title, markets=N; по первому рынку question, outcomePrices,
+    bestBid, bestAsk). Если ничего — POLY-GAME: none-in-tag-50.
+    Сэмплы фьючерсов POLY-TAG-NBA больше не печатаются (структура
+    известна), строка POLY-TAG-NBA: N events оставлена.
+    Всё под одним флагом printed_flags["poly_nba"] (один раз за прогон).
     """
     if printed_flags.get("poly_nba"):
         return
@@ -633,37 +845,33 @@ def _poly_nba_probe(markets: List[Dict], printed_flags: Dict,
         print("POLY-TAG-NBA: fetch-failed {0!r}".format(exc))
         n_events = 0
     print("POLY-TAG-NBA: {0} events".format(n_events))
-    if n_events > 0:
-        for ev in events[:3]:
+    game_hits = []
+    for ev in events:
+        slug = (ev.get("slug") or "")
+        if "vs" in slug.lower() or _POLY_DATE_RE.search(slug):
+            game_hits.append(ev)
+            if len(game_hits) >= 5:
+                break
+    if game_hits:
+        for ev in game_hits:
             mkts = ev.get("markets")
             n_mkts = len(mkts) if isinstance(mkts, list) else None
-            print("POLY-TAG-NBA-SAMPLE: title={0!r} slug={1!r} markets={2}".format(
-                ev.get("title"), ev.get("slug"), n_mkts))
+            print("POLY-GAME-HIT: slug={0!r} title={1!r} markets={2}".format(
+                ev.get("slug"), ev.get("title"), n_mkts))
+            if isinstance(mkts, list) and mkts:
+                m0 = mkts[0]
+                print("POLY-GAME-MKT: question={0!r} outcomePrices={1!r} "
+                      "bestBid={2!r} bestAsk={3!r}".format(
+                          m0.get("question"), m0.get("outcomePrices"),
+                          m0.get("bestBid"), m0.get("bestAsk")))
     else:
-        # fallback: markets?closed=false&tag_slug=nba&limit=100
-        n_mkts = 0
-        mkts = []
-        try:
-            status, body = _fetch(POLY_TAG_MKTS_URL)
-            data = json.loads(body)
-            mkts = data if isinstance(data, list) else (data.get("markets") or [])
-            n_mkts = len(mkts)
-        except Exception as exc:
-            print("POLY-TAG-MKTS: fetch-failed {0!r}".format(exc))
-            n_mkts = 0
-        print("POLY-TAG-MKTS: {0}".format(n_mkts))
-        for m in mkts[:2]:
-            print("POLY-TAG-MKTS-SAMPLE: slug={0!r} question={1!r} "
-                  "outcomePrices={2!r} bestBid={3!r} bestAsk={4!r}".format(
-                      m.get("slug"), m.get("question"),
-                      m.get("outcomePrices"), m.get("bestBid"),
-                      m.get("bestAsk")))
-    # факт: сколько рынков пришло в безтеговом запросе (API режет до 100)
+        print("POLY-GAME: none-in-tag-50")
     print("POLY: got {0}".format(len(markets)))
 
 
 def _kalshi_once(date: str, ts: str, stats: Dict, tracker: Dict[str, str],
-                 now_epoch: float, printed_flags: Dict) -> bool:
+                 now_epoch: float, printed_flags: Dict,
+                 sched_rows: List[Dict], schedule_dates: set) -> bool:
     """Возвращает True, если Kalshi успешно ответил с markets>0."""
     if not ENABLE_KALSHI:
         print("KALSHI {0}: disabled".format(date))
@@ -689,12 +897,11 @@ def _kalshi_once(date: str, ts: str, stats: Dict, tracker: Dict[str, str],
         stats["odds_absent"] += 1
         print("KALSHI {0}: odds_absent (markets=0)".format(date))
         return False
-    # step3: разведка серии матчей (один раз за прогон)
-    _kalshi_series_probe(printed_flags)
-    # TODO(0.7 mapping): сопоставление рынков Kalshi с match_key —
-    # шаг 4, по фактам из KALSHI-GAME-SAMPLE/KALSHI-SERIES-NBA.
+    # step4: KALSHI MAPPING (один раз за прогон; пишет odds_log)
+    _kalshi_series_probe(printed_flags, stats, ts, sched_rows,
+                         schedule_dates)
     stats["odds_absent"] += 1
-    print("KALSHI {0}: markets={1} (mapping pending, odds_absent)".format(
+    print("KALSHI {0}: markets={1} (mapping done, odds_absent)".format(
         date, len(markets)))
     return True
 
@@ -727,7 +934,7 @@ def _polymarket_once(date: str, ts: str, stats: Dict,
         stats["odds_absent"] += 1
         print("POLYMARKET {0}: odds_absent (markets=0)".format(date))
         return False
-    # step3: разведка по тегу nba (один раз за прогон, весь блок под флагом)
+    # step4: разведка игр внутри тега (один раз за прогон, весь блок под флагом)
     _poly_nba_probe(markets, printed_flags, stats)
     stats["odds_absent"] += 1
     print("POLYMARKET {0}: markets={1} (mapping pending, odds_absent)".format(
@@ -778,6 +985,7 @@ def run_once() -> Dict:
              "sources_total": 3}
     breakdown = {"espn": 0, "kalshi": 0, "polymarket": 0}
     dates = _schedule_dates()
+    schedule_dates = set(dates)
     sched_rows = _schedule_rows()
     matches_observed = len(sched_rows)
     seen_ids = set()
@@ -785,7 +993,7 @@ def run_once() -> Dict:
     espn_ok = False
     kalshi_ok = False
     poly_ok = False
-    # step3: флаги разведки — один раз за ПРОГОН (не за дату)
+    # step4: флаги разведки/mapping — один раз за ПРОГОН (не за дату)
     printed_flags: Dict = {}
     print(_sched_norm_line(sched_rows))
     if not dates:
@@ -799,7 +1007,8 @@ def run_once() -> Dict:
                                 breakdown, tracker, now_epoch):
             espn_ok = True
         before2 = stats["odds_absent"]
-        if _kalshi_once(date, ts, stats, tracker, now_epoch, printed_flags):
+        if _kalshi_once(date, ts, stats, tracker, now_epoch, printed_flags,
+                        sched_rows, schedule_dates):
             kalshi_ok = True
         breakdown["kalshi"] += stats["odds_absent"] - before2
         before3 = stats["odds_absent"]
