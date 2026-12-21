@@ -1,0 +1,33 @@
+name: closing-line
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 12 * * *"   # раз в сутки, после ночных игр NBA
+
+permissions:
+  contents: write
+
+jobs:
+  z2:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install deps
+        run: pip install numpy
+      - name: Run closing line register
+        run: python closing_line.py
+      - name: Commit artifacts
+        run: |
+          git config user.name "omega-collector-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add outputs/
+          if git diff --cached --quiet; then
+            echo "no changes to commit"
+          else
+            git commit -m "Z2: closing line register $(date -u +%Y-%m-%dT%H:%MZ)"
+            git pull --rebase origin main
+            git push
+          fi
