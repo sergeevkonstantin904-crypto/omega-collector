@@ -1,23 +1,24 @@
 """parsers/schedule.py — источники расписания матчей НБА.
 
-K3.4-fix5 (живые прогоны 2026-12-18T07:32Z и 07:38Z):
-  - календарь на Sports.ru рендерится JavaScript-ом: в сыром HTML его
-    нет (diag: days=0 sep=0 calendar-word=0 при len=907k) — источник
-    Sports.ru окончательно мёртв для расписаний;
-  - data.nba.net мёртв: SSL-сертификат не валиден для домена
-    (Hostname mismatch) — fetch отклоняется.
+K3.4-fix5: действующий источник — открытый ESPN scoreboard.
+  Sports.ru календарь рендерится JS-ом (в сыром HTML его нет),
+  data.nba.net мёртв (SSL Hostname mismatch).
 
-Действующий источник: открытый JSON ESPN —
-  https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=YYYYMMDD
-
-Два парсера:
-  - parse_sportsru_schedule(html_text, year) — прежний HTML-парсер,
-    остаётся для фикстуры и SCH-чеков (страничная семантика разбора пар);
-  - parse_nba_scoreboard(json_text) — ESPN-JSON: события -> матчи
-    {match_id, home, away, kickoff, league}. Клубы маппятся кодами
-    команд фиксированной таблицей NBA_TEAM_RU (BOS -> Бостон).
-    Неизвестный клуб -> матч отбрасывается (в match_links не попадает
-    мусор). kickoff — точный ISO-таймстамп из event.date.
+Z2-fix (2026-12-21): починка потери матчей.
+  Симптом: из schedule.jsonl пропали ВСЕ игры семи команд
+  (WAS, CLE, NYK, NOP, SAS, GSW, UTA) — каждый дропнутый матч
+  содержал ровно одну из них. Причина: ESPN отдаёт для части команд
+  abbreviation вне NBA_TEAM_RU, и матч целиком отбрасывался.
+  Лечение:
+    1) NBA_TEAM_RU дополнен кодами-алиасами (NY, NO, SA, GS, WSH,
+       UTAH, CHO, PHO — покрывают известные варианты ESPN).
+    2) НОВЫЙ fallback: если код неизвестен — команда разрешается по
+       team.displayName через NBA_NAME_RU (полные EN-имена ESPN,
+       подтверждены живыми логами odds_collect). Только если не
+       сработали и код, и имя — матч отбрасывается (в links не
+       попадает мусор).
+    3) "Голден Стейт" унифицировано с ALIAS_EN_RU (буква "е"), чтобы
+       нормы ESPN-линковки и расписания совпадали гарантированно.
 """
 from __future__ import annotations
 
@@ -169,34 +170,90 @@ def parse_sportsru_schedule(html_text: str, year: int = 2026) -> List[Dict]:
 
 # --- ESPN-JSON парсер (действующий источник расписаний) ----------------------
 
-# Фиксированный маппинг кодов команд НБА -> каноническое русское имя
-# (как в CLUB_STEMS). Пополняется только осознанно: неизвестный код ->
-# матч отбрасывается.
+# Фиксированный маппинг кодов команд НБА -> каноническое русское имя.
+# Z2-fix: добавлены коды-алиасы ESPN (часть команд отдаётся не стандартным
+# трёхбуквенником — именно так пропали WAS/CLE/NYK/NOP/SAS/GSW/UTA).
+# "Голден Стейт" унифицировано с ALIAS_EN_RU (odds_collect).
 NBA_TEAM_RU = {
-    "BOS": "Бостон", "BKN": "Бруклин", "NYK": "Нью-Йорк", "PHI": "Филадельфия",
+    "BOS": "Бостон", "BKN": "Бруклин", "NYK": "Нью-Йорк", "NY": "Нью-Йорк",
+    "PHI": "Филадельфия",
     "TOR": "Торонто", "CHI": "Чикаго", "CLE": "Кливленд", "DET": "Детройт",
     "IND": "Индиана", "MIL": "Милуоки", "ATL": "Атланта", "CHA": "Шарлотт",
-    "MIA": "Майами", "ORL": "Орландо", "WAS": "Вашингтон",
+    "CHO": "Шарлотт",
+    "MIA": "Майами", "ORL": "Орландо", "WAS": "Вашингтон", "WSH": "Вашингтон",
     "DEN": "Денвер", "MIN": "Миннесота", "OKC": "Оклахома",
-    "POR": "Портленд", "UTA": "Юта", "GSW": "Голден Стэйт",
-    "LAC": "Клипперс", "LAL": "Лейкерс", "PHX": "Финикс", "SAC": "Сакраменто",
+    "POR": "Портленд", "UTA": "Юта", "UTAH": "Юта",
+    "GSW": "Голден Стейт", "GS": "Голден Стейт",
+    "LAC": "Клипперс", "LAL": "Лейкерс", "PHX": "Финикс", "PHO": "Финикс",
+    "SAC": "Сакраменто",
     "DAL": "Даллас", "HOU": "Хьюстон", "MEM": "Мемфис",
-    "NOP": "Новый Орлеан", "SAS": "Сан-Антонио",
+    "NOP": "Новый Орлеан", "NO": "Новый Орлеан",
+    "SAS": "Сан-Антонио", "SA": "Сан-Антонио",
 }
+
+# Z2-fix: fallback по полному имени ESPN (displayName) — работает даже
+# если код не угадан. Имена сверены с живыми логами odds_collect.
+NBA_NAME_RU = {
+    "Atlanta Hawks": "Атланта",
+    "Boston Celtics": "Бостон",
+    "Brooklyn Nets": "Бруклин",
+    "Charlotte Hornets": "Шарлотт",
+    "Chicago Bulls": "Чикаго",
+    "Cleveland Cavaliers": "Кливленд",
+    "Dallas Mavericks": "Даллас",
+    "Denver Nuggets": "Денвер",
+    "Detroit Pistons": "Детройт",
+    "Golden State Warriors": "Голден Стейт",
+    "Houston Rockets": "Хьюстон",
+    "Indiana Pacers": "Индиана",
+    "LA Clippers": "Клипперс",
+    "Los Angeles Clippers": "Клипперс",
+    "Los Angeles Lakers": "Лейкерс",
+    "Memphis Grizzlies": "Мемфис",
+    "Miami Heat": "Майами",
+    "Milwaukee Bucks": "Милуоки",
+    "Minnesota Timberwolves": "Миннесота",
+    "New Orleans Pelicans": "Новый Орлеан",
+    "New York Knicks": "Нью-Йорк",
+    "Oklahoma City Thunder": "Оклахома",
+    "Orlando Magic": "Орландо",
+    "Philadelphia 76ers": "Филадельфия",
+    "Phoenix Suns": "Финикс",
+    "Portland Trail Blazers": "Портленд",
+    "Sacramento Kings": "Сакраменто",
+    "San Antonio Spurs": "Сан-Антонио",
+    "Toronto Raptors": "Торонто",
+    "Utah Jazz": "Юта",
+    "Washington Wizards": "Вашингтон",
+}
+
+
+def _team_ru(team: Dict) -> str:
+    """Z2-fix: код -> имя; если код неизвестен — displayName -> имя;
+    иначе '' (сторона не разрешена, матч будет отброшен вызывающим кодом)."""
+    if not isinstance(team, dict):
+        return ""
+    code = team.get("abbreviation")
+    if isinstance(code, str) and code.strip():
+        ru = NBA_TEAM_RU.get(code.strip().upper(), "")
+        if ru:
+            return ru
+    for name_field in ("displayName", "name", "shortDisplayName"):
+        dn = team.get(name_field)
+        if isinstance(dn, str) and dn.strip():
+            ru = NBA_NAME_RU.get(dn.strip(), "")
+            if ru:
+                return ru
+    return ""
 
 
 def parse_nba_scoreboard(json_text: str) -> List[Dict]:
     """JSON ESPN-сводки -> список матчей {match_id, home, away, kickoff, league}.
 
-    Ожидаемая структура (scoreboard?dates=YYYYMMDD):
-      {"events": [{"date": "2026-12-19T00:00Z",
-                   "competitions": [{"competitors": [
-                       {"homeAway": "home", "team": {"abbreviation": "CHA"}},
-                       {"homeAway": "away", "team": {"abbreviation": "OKC"}}]}]},
-                  ...]}
-
-    Клуб по team.abbreviation через NBA_TEAM_RU; неизвестный код -> матч
-    отбрасывается. kickoff — точный UTC-таймстамп из event.date.
+    Команда разрешается по team.abbreviation через NBA_TEAM_RU, при
+    неизвестном коде — по team.displayName через NBA_NAME_RU (Z2-fix).
+    Обе стороны должны разрешиться; иначе матч отбрасывается.
+    kickoff — точный UTC-таймстамп из event.date.
     """
     try:
         data = json.loads(json_text or "")
@@ -222,11 +279,7 @@ def parse_nba_scoreboard(json_text: str) -> List[Dict]:
         for c in comp.get("competitors") or []:
             if not isinstance(c, dict):
                 continue
-            team = c.get("team")
-            if not isinstance(team, dict):
-                continue
-            code = team.get("abbreviation")
-            ru = NBA_TEAM_RU.get(code.upper(), "") if isinstance(code, str) else ""
+            ru = _team_ru(c.get("team"))
             if c.get("homeAway") == "home" and ru:
                 home = ru
             elif c.get("homeAway") == "away" and ru:
