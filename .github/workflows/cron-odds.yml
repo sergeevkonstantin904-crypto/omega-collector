@@ -17,6 +17,8 @@ jobs:
           python-version: "3.11"
       - name: Load FBref results
         run: python results_load.py
+      - name: Load NBA results
+        run: python results_nba_load.py
       - name: Run odds collector
         env:
           ENABLE_KALSHI: "1"
