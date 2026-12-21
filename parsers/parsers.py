@@ -23,6 +23,8 @@ K3.5-fix2 (роль-паттерн): _enhance_roles — «роль «Клуб» 
   атрибутируется как свой клуб. Гвард: имя клуба в поле player очищается.
 K3.5-fix3 (дедуп): текст нормализуется strip_tail до text_hash — ключ
   стабилен между прогонами, клоны гасятся без изменений dedup.py.
+K3.5-fix2b: клубные словари локальные (triggers.club_norm/KNOWN_CLUBS в
+  репозитории нет — AttributeError на GATE 65e077f); getattr-путь оставлен.
 """
 from __future__ import annotations
 
@@ -47,17 +49,17 @@ _STOP = ("реклама", "промо", "все новости", "показа�
          "все статьи", "матч-центр", "меню", "подписаться", "уведомления",
          "смотреть онлайн", "прямая трансляция", "ставки", "все результаты")
 
-# K3.5-fix1: lookahead теперь рвёт склейку и на кавычке « — соседняя новость
+# K3.5-fix1: lookahead рвёт склейку и на кавычке « — соседняя новость
 # («20:10 «Баскония»…») становится отдельной записью, а не хвостом чужой.
 _TIME_TITLE = re.compile(
     r"(\d{2}:\d{2})\s+(.+?)(?=\s*\d{2}:\d{2}\s+[А-ЯЁA-Z«]|\Z)", re.S)
 
 # K3.5-fix1: семейство хвостов ленты, отрезается ДО text_hash.
-_TAIL_COUNTER = re.compile(r"\s*\|\s*\d+.*$", re.S)      # «… | 7» + хвост
-_TAIL_GLUED = re.compile(r"\s+\d{1,2}:\d{2}\s*«.*$", re.S)  # «… 13 23:15 «Партизан»…»
+_TAIL_COUNTER = re.compile(r"\s*\|\s*\d+.*$", re.S)        # «… | 7» + хвост
+_TAIL_GLUED = re.compile(r"\s+\d{1,2}:\d{2}\s*«.*$", re.S) # «… 13 23:15 «Партизан»…»
 _TAIL_SHOWMORE = re.compile(r"\s*показать больше.*$", re.S)
 _TAIL_ARCHIVE = re.compile(r"\s*Архив новостей.*$", re.S)
-_TAIL_BARENUM = re.compile(r"(?:\s+\d{1,3})+$")           # «…колена 5» / «…с «Денвером» 13»
+_TAIL_BARENUM = re.compile(r"(?:\s+\d{1,3})+$")             # «…колена 5»
 
 
 def _clean(s: str) -> str:
@@ -73,14 +75,25 @@ def _squash(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+_GLUE_MIN_POS = 40  # приклеенный хвост всегда стоит после длинного заголовка
+
+
 def strip_tail(text: str) -> str:
     """K3.5-fix1: отрезает счётчики комментариев, приклеенные чужие заголовки
     и голые счётчики в хвосте. Применяется ДО text_hash — ключ дедупа
-    становится стабильным между прогонами (K3.5-fix3)."""
+    становится стабильным между прогонами (K3.5-fix3).
+
+    _TAIL_GLUED применяется позиционно (>= _GLUE_MIN_POS): метка времени
+    в начале заголовка источника («Рубрика 14:34 «Интер»…») — легитимна,
+    резать её нельзя; приклеенный следом заголовок — всегда после длинного
+    текста предыдущей новости."""
     t = text or ""
-    for rx in (_TAIL_COUNTER, _TAIL_GLUED, _TAIL_SHOWMORE, _TAIL_ARCHIVE,
-               _TAIL_BARENUM):
+    for rx in (_TAIL_COUNTER, _TAIL_SHOWMORE, _TAIL_ARCHIVE):
         t = rx.sub("", t)
+    m = _TAIL_GLUED.search(t)
+    if m and m.start() >= _GLUE_MIN_POS:
+        t = t[:m.start()]
+    t = _TAIL_BARENUM.sub("", t)
     return t.strip()
 
 
@@ -88,16 +101,53 @@ def strip_tail(text: str) -> str:
 _ROLE_CLUB_NAME = re.compile(
     r"(?:защитник|защитника|нападающий|нападающего|центровой|центрового|"
     r"форвард|форварда|полузащитник|полузащитника)\s+«([^»]+)»\s+"
+    r"([А-ЯЁA-Z][\wа-яё\-']*(?:\s+[А-ЯЁA-Z][\wа-яё\-']*)*)", re.I)
+_ROLE_CLUB_LOST = re.compile(
+    r"«([^»]+)»\s+лишил(?:ся|ась)\s+"
     r"([А-ЯЁA-Z][\wа-яё\-']*(?:\s+[А-ЯЁA-Z][\wа-яё\-']*)*)")
 _ROLE_NAME_CLUB = re.compile(
     r"([А-ЯЁA-Z][\wа-яё\-']*(?:\s+[А-ЯЁA-Z][\wа-яё\-']*)*)\s*\((«[^»]+»)\)")
-_ROLE_CLUB_LOST = re.compile(
-    r"«([^»]+)»\s+лишился(?:\s+и)?\s+"
-    r"([А-ЯЁA-Z][\wа-яё\-']*(?:\s+[А-ЯЁA-Z][\wа-яё\-']*)*)")
 _ROLE_CLUB_EXPECTS = re.compile(r"«([^»]+)»\s+ожидает")
 _ROLE_MATCH_QUOTED = re.compile(r"матч\s+«([^»]+)»")
 
+# K3.5-fix2b: клубные словари — локальные, без зависимости от nlp.triggers.
+# (если позже в triggers появятся club_norm/KNOWN_CLUBS — getattr-путь
+#  подхватит их автоматически.)
+_CLUB_NORM = {  # встреченные в лентах формы -> канон
+    "Милана": "Милан", "Милане": "Милан", "Милан": "Милан",
+    "Денвером": "Денвер", "Денвера": "Денвер", "Денвер": "Денвер",
+    "Кливлендом": "Кливленд", "Кливленда": "Кливленд", "Кливленд": "Кливленд",
+    "Ютой": "Юта", "Юты": "Юта",
+    "Тампы": "Тампа", "Тампой": "Тампа", "Тампа": "Тампа",
+    "Торонто": "Торонто", "Орландо": "Орландо", "Калгари": "Калгари",
+    "Тандер": "Тандер",
+    "Басконии": "Баскония", "Баскония": "Баскония",
+    "Бешикташа": "Бешикташ", "Бешикташ": "Бешикташ",
+    "Панатинаикоса": "Панатинаикос", "Панатинаикос": "Панатинаикос",
+    "Филадельфии": "Филадельфия", "Филадельфией": "Филадельфия",
+    "УНИКСа": "УНИКС", "УНИКС": "УНИКС",
+    "Сиэтлом": "Сиэтл", "Сиэтла": "Сиэтл",
+    "Каролины": "Каролина",
+    "Шарлотта": "Шарлотт", "Шарлотт": "Шарлотт",
+    "Дубая": "Дубай", "Дубаем": "Дубай",
+    "Наполи": "Наполи", "Коринтианса": "Коринтианс",
+}
+_CLUB_WORDS = set(_CLUB_NORM) | set(_CLUB_NORM.values())
+
 _STOP_NAME = {"после", "из-за", "на", "в", "до", "за", "и", "с", "к", "от"}
+
+
+def _club_norm(name: str) -> str:
+    fn = getattr(triggers, "club_norm", None)
+    if fn is not None:
+        return fn(name)
+    w = (name or "").strip().strip("«»").strip()
+    return _CLUB_NORM.get(w, w)
+
+
+def _is_club_word(s: str) -> bool:
+    w = (s or "").strip().strip("«»").strip()
+    return w in _CLUB_WORDS
 
 
 def _trim_name(s: str) -> str:
@@ -123,30 +173,33 @@ def _enhance_roles(rec: Dict) -> Dict:
     text = rec.get("text", "")
     player = rec.get("player", "")
     team = rec.get("team", "")
-    if player and triggers.club_norm(player) in triggers.KNOWN_CLUBS:
+    if player and _is_club_word(player):
         player = ""
     if not player:
-        for rx, g_club, g_name in ((_ROLE_CLUB_NAME, 1, 2),
-                                   (_ROLE_CLUB_LOST, 1, 2),
-                                   (_ROLE_NAME_CLUB, 2, 1)):
+        for rx, g_club, g_name, need_known in (
+                (_ROLE_CLUB_NAME, 1, 2, False),
+                (_ROLE_CLUB_LOST, 1, 2, False),
+                (_ROLE_NAME_CLUB, 2, 1, True)):
             m = rx.search(text)
             if not m:
+                continue
+            if need_known and not _is_club_word(m.group(g_club)):
                 continue
             name = _trim_name(m.group(g_name))
             if not name:
                 continue
             player = name
-            team = triggers.club_norm(m.group(g_club))
+            team = _club_norm(m.group(g_club))
             break
     if not team:
         m = _ROLE_CLUB_EXPECTS.search(text)
         if m:
-            team = triggers.club_norm(m.group(1))
+            team = _club_norm(m.group(1))
         else:
             for mm in _ROLE_MATCH_QUOTED.finditer(text):
                 if mm.start() >= 2 and text[mm.start() - 2:mm.start()] == "с ":
                     continue  # «матч с «Клубом»» — соперник
-                team = triggers.club_norm(mm.group(1))
+                team = _club_norm(mm.group(1))
                 break
     rec["player"], rec["team"] = player, team
     return rec
