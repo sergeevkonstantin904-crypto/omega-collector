@@ -13,6 +13,16 @@
 
 K3.1-M+1: strip_tail (хвосты «| N» до text_hash), refine_event.
 K3.2: _liveize заполняет team через extract_club (точность важнее полноты).
+
+K3.5-fix1 (клоны): strip_tail расширен — «| N», «показать больше…»,
+  «Архив новостей…», приклеенное время перед кавычками соседней новости,
+  голые счётчики в хвосте («…колена 5»). Один заголовок = одна запись.
+K3.5-fix2 (роль-паттерн): _enhance_roles — «роль «Клуб» Имя»,
+  «Имя («Клуб»)», ««Клуб» лишился/ась Имя», bare «матч «Клуба»»,
+  ««Клуб» ожидает». Соперник («с «Клубом»», «против «Клуба»») не
+  атрибутируется как свой клуб. Гвард: имя клуба в поле player очищается.
+K3.5-fix3 (дедуп): текст нормализуется strip_tail до text_hash — ключ
+  стабилен между прогонами, клоны гасятся без изменений dedup.py.
 """
 from __future__ import annotations
 
@@ -37,8 +47,17 @@ _STOP = ("реклама", "промо", "все новости", "показа�
          "все статьи", "матч-центр", "меню", "подписаться", "уведомления",
          "смотреть онлайн", "прямая трансляция", "ставки", "все результаты")
 
+# K3.5-fix1: lookahead теперь рвёт склейку и на кавычке « — соседняя новость
+# («20:10 «Баскония»…») становится отдельной записью, а не хвостом чужой.
 _TIME_TITLE = re.compile(
-    r"(\d{2}:\d{2})\s+(.+?)(?=\s*\d{2}:\d{2}\s+[А-ЯЁA-Z]|\Z)", re.S)
+    r"(\d{2}:\d{2})\s+(.+?)(?=\s*\d{2}:\d{2}\s+[А-ЯЁA-Z«]|\Z)", re.S)
+
+# K3.5-fix1: семейство хвостов ленты, отрезается ДО text_hash.
+_TAIL_COUNTER = re.compile(r"\s*\|\s*\d+.*$", re.S)      # «… | 7» + хвост
+_TAIL_GLUED = re.compile(r"\s+\d{1,2}:\d{2}\s*«.*$", re.S)  # «… 13 23:15 «Партизан»…»
+_TAIL_SHOWMORE = re.compile(r"\s*показать больше.*$", re.S)
+_TAIL_ARCHIVE = re.compile(r"\s*Архив новостей.*$", re.S)
+_TAIL_BARENUM = re.compile(r"(?:\s+\d{1,3})+$")           # «…колена 5» / «…с «Денвером» 13»
 
 
 def _clean(s: str) -> str:
@@ -54,16 +73,83 @@ def _squash(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-# Хвосты лент: «| N» (счётчик комментариев) и приклеенные следом чужие
-# заголовки. Отрезаем всё от первого «| N» — ДО text_hash, иначе dedup
-# не ловит повторы одной новости («| 1»/«| 4»/«| 7» проходили как разные
-# записи — обход дедупликации, найден на живом прогоне 2026-12-18).
-_TAIL_RE = re.compile(r"\s*\|\s*\d+.*$", re.S)
-
-
 def strip_tail(text: str) -> str:
-    """Отрезает хвост «| N…»: счётчик комментариев и приклеенный контекст."""
-    return _TAIL_RE.sub("", text or "").strip()
+    """K3.5-fix1: отрезает счётчики комментариев, приклеенные чужие заголовки
+    и голые счётчики в хвосте. Применяется ДО text_hash — ключ дедупа
+    становится стабильным между прогонами (K3.5-fix3)."""
+    t = text or ""
+    for rx in (_TAIL_COUNTER, _TAIL_GLUED, _TAIL_SHOWMORE, _TAIL_ARCHIVE,
+               _TAIL_BARENUM):
+        t = rx.sub("", t)
+    return t.strip()
+
+
+# K3.5-fix2: роль-паттерны. Порядок важен: специфичные раньше общих.
+_ROLE_CLUB_NAME = re.compile(
+    r"(?:защитник|защитника|нападающий|нападающего|центровой|центрового|"
+    r"форвард|форварда|полузащитник|полузащитника)\s+«([^»]+)»\s+"
+    r"([А-ЯЁA-Z][\wа-яё\-']*(?:\s+[А-ЯЁA-Z][\wа-яё\-']*)*)")
+_ROLE_NAME_CLUB = re.compile(
+    r"([А-ЯЁA-Z][\wа-яё\-']*(?:\s+[А-ЯЁA-Z][\wа-яё\-']*)*)\s*\((«[^»]+»)\)")
+_ROLE_CLUB_LOST = re.compile(
+    r"«([^»]+)»\s+лишился(?:\s+и)?\s+"
+    r"([А-ЯЁA-Z][\wа-яё\-']*(?:\s+[А-ЯЁA-Z][\wа-яё\-']*)*)")
+_ROLE_CLUB_EXPECTS = re.compile(r"«([^»]+)»\s+ожидает")
+_ROLE_MATCH_QUOTED = re.compile(r"матч\s+«([^»]+)»")
+
+_STOP_NAME = {"после", "из-за", "на", "в", "до", "за", "и", "с", "к", "от"}
+
+
+def _trim_name(s: str) -> str:
+    """Обрезает захват имени по первому служебному слову."""
+    out = []
+    for w in (s or "").replace("(", " ").split():
+        w2 = w.strip(",.«»")
+        if re.match(r"^[А-ЯЁA-Z]", w2) and w2.lower() not in _STOP_NAME:
+            out.append(w2)
+            if len(out) >= 3:
+                break
+        else:
+            break
+    return " ".join(out)
+
+
+def _enhance_roles(rec: Dict) -> Dict:
+    """K3.5-fix2: пары игрок+клуб из живых заголовков; соперник не трогается.
+
+    Правит только записи, где player пуст или совпадает с именем клуба
+    (гвард «Калгари»/«Тандер»/«Милана») — чужое не перезаписывает.
+    """
+    text = rec.get("text", "")
+    player = rec.get("player", "")
+    team = rec.get("team", "")
+    if player and triggers.club_norm(player) in triggers.KNOWN_CLUBS:
+        player = ""
+    if not player:
+        for rx, g_club, g_name in ((_ROLE_CLUB_NAME, 1, 2),
+                                   (_ROLE_CLUB_LOST, 1, 2),
+                                   (_ROLE_NAME_CLUB, 2, 1)):
+            m = rx.search(text)
+            if not m:
+                continue
+            name = _trim_name(m.group(g_name))
+            if not name:
+                continue
+            player = name
+            team = triggers.club_norm(m.group(g_club))
+            break
+    if not team:
+        m = _ROLE_CLUB_EXPECTS.search(text)
+        if m:
+            team = triggers.club_norm(m.group(1))
+        else:
+            for mm in _ROLE_MATCH_QUOTED.finditer(text):
+                if mm.start() >= 2 and text[mm.start() - 2:mm.start()] == "с ":
+                    continue  # «матч с «Клубом»» — соперник
+                team = triggers.club_norm(mm.group(1))
+                break
+    rec["player"], rec["team"] = player, team
+    return rec
 
 
 def _hhmm_to_ts(hhmm: str, now: datetime = None) -> str:
@@ -104,7 +190,7 @@ def _liveize(rec: Dict) -> Dict:
     if not rec.get("team"):
         rec["team"] = triggers.extract_club(rec["text"])
     rec["event_type"] = triggers.refine_event(rec["event_type"], rec["text"])
-    return rec
+    return _enhance_roles(rec)
 
 
 def _liveize_vtb(rec: Dict) -> Dict:
@@ -118,7 +204,7 @@ def _liveize_vtb(rec: Dict) -> Dict:
     if not rec.get("team"):
         rec["team"] = triggers.extract_club(rec["text"])
     rec["event_type"] = triggers.refine_event(rec["event_type"], rec["text"])
-    return rec
+    return _enhance_roles(rec)
 
 
 def _make_record(source: str, ts: str, text: str, league: str = "") -> Dict:
@@ -148,6 +234,7 @@ def _parse_time_titles(plain: str, source: str) -> List[Dict]:
     for hhmm, raw in _TIME_TITLE.findall(plain):
         title = _squash(re.sub(r"\|\d+\s*$", "", raw))
         title = re.sub(r"^\d{1,2}\s+\d{1,2}\s+", "", title)  # счёт «2 3» у СЭ
+        title = re.sub(r"^\d{1,2}\s+(?=\s*«)", "", title)    # счёт «2 «МЮ»…» у СЭ
         if not (10 <= len(title) <= 300):
             continue
         if " / " in title and len(title) < 45:
