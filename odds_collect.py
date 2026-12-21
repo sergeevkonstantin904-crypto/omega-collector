@@ -127,48 +127,55 @@ K3.5 4B-fix6 (последняя итерация по Polymarket):
   1) POLYMARKET — сканируем тег глубже и фильтруем по окну:
      a) запросы /events?closed=false&tag_slug=nba&limit=50 с offset
         150, 200, 250, 300, 400 (по одному разу за прогон). Для
-        каждого печатается только счётчик: "POLY-TAG-OFFSET150: N" и
-        т.д. (OFFSET50/OFFSET100 из fix5 ЗАМЕНЕНЫ на 150/200; offset=0
-        оставлен как POLY-TAG-NBA).
+        каждого печатается только счётчик. OFFSET50/OFFSET100 из fix5
+        заменены на 150/200; offset=0 оставлен как POLY-TAG-NBA.
      b) ФИЛЬТР ХИТОВ УЖЕСТОЧЁН (_poly_filter_games): событие — игра
         окна, если (1) в слаге есть дата YYYY-MM-DD И эта дата входит
         в {schedule_dates} (множество дат окна передаётся в probe),
         И (2) первый рынок события НЕ разрешён: outcomePrices не
-        '["1", "0"]' / '["0", "1"]' (строковое сравнение). Прошедшие
-        и разрешённые игры (например nba-chi-cha-2026-11-25 с prices
-        1/0) НЕ печатаются.
+        '["1", "0"]' / '["0", "1"]' (строковое сравнение).
      c) Для живых хитов (до 5 за прогон):
         "POLY-LIVE-HIT: slug=... title=... markets=N markets_open=M"
-        где markets_open = число рынков с closed=false; и по ПЕРВОМУ
-        неразрешённому рынку: "POLY-LIVE-MKT: question=... outcomes=...
-        outcomePrices=... bestBid=... bestAsk=... clobTokenIds(первые
-        40 символов)". По clobTokenIds на шаге 7 решим, откуда брать
-        цену (Gamma-поле vs CLOB-эндпоинт).
+        + по ПЕРВОМУ неразрешённому рынку: "POLY-LIVE-MKT: question=...
+        outcomes=... outcomePrices=... bestBid=... bestAsk=...
+        clobTokenIds(первые 40 символов)".
      d) если по всем офсетам живых игр нет — "POLY-LIVE: none-in-350".
-        Вывод фиксируется в docstring: игры либо отсутствуют в
-        бесплатном фиде, либо доступны только через CLOB — решение по
-        шагу 7.
-  2) МЕЛКОЕ: удалена неиспользуемая константа POLY_TAG_MKTS_URL.
-  3) Всё прочее не тронуто.
+        ВЫВОД (финальный вердикт fix6): тег nba исчерпан (167 событий,
+        живых игр нет) — игры недоступны в бесплатном Gamma-фиде,
+        фьючерсы — отдельная задача 0.7.
 
-TODO(следующий мажорный фикс, НЕ делать сейчас):
-  - heartbeat.jsonl растёт на ~288 строк/день без ротации — добавить
-    месячную ротацию в gzip (heartbeat-YYYY-MM.jsonl.gz).
-  - data/raw_tracker.json со временем чистить: записи старше 7 дней
-    удалять (при загрузке/сохранении трекера).
+K3.5 4B-fix7 (техобслуживание):
+  1) Ротация heartbeat: при записи в HEARTBEAT_PATH перед append —
+     если файл существует и число строк в нём превышает 5000:
+     переименовать текущий файл в heartbeat-YYYY-MM.jsonl.gz
+     (gzip-сжать; месяц из первой строки ts или из текущей даты UTC),
+     начать новый файл с пустого листа. Проверка при каждом запуске
+     (cron каждые 5 минут), сжатие — только когда достигнут порог, не
+     каждый раз. Валидатор validate_odds_store.py НЕ трогается (он
+     читает только последний файл по текущему имени).
+  2) Чистка raw_tracker: в _load_raw_tracker удаляются записи, чей
+     last_ts старше 7 дней (сравнение по now_epoch). Лог одного раза
+     за прогон: "RAW-TRACKER-PRUNE: removed=N kept=M".
+  3) Мелкое: константа _RESOLVED_PRICES и функции
+     _poly_event_is_resolved/_poly_slug_date/_poly_filter_games/
+     _poly_report_live_hits НЕ удаляются (пригодятся для 0.7 —
+     фьючерсы Polymarket; фильтр зовётся всегда).
+  4) Всё прочее не тронуто.
 
 Пишет:
   data/odds_log.jsonl        (SHA-цепочка, resolution_seconds=300)
-  data/heartbeat.jsonl       (append, без цепочки)
+  data/heartbeat.jsonl       (append, без цепочки; ротация >5000 строк
+                              в heartbeat-YYYY-MM.jsonl.gz)
   data/raw/YYYY-MM-DD.jsonl.gz (multi-member gzip append, сырые ответы;
                               троттлинг 1 раз в час на (source,date))
-  data/raw_tracker.json      (last_ts по {source}|{date})
+  data/raw_tracker.json      (last_ts по {source}|{date}; чистка >7 дней)
   data/health_odds.jsonl     (журнал odds-контура, НЕ data/health.jsonl —
                               отдельный, чтобы не было гонки с collect)
 Окно дат — по data/schedule.jsonl (уникальные даты kickoff).
 """
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import re
@@ -228,6 +235,8 @@ ENABLE_KALSHI = os.environ.get("ENABLE_KALSHI", "1") not in ("0", "false", "Fals
 ENABLE_POLYMARKET = os.environ.get("ENABLE_POLYMARKET", "1") not in ("0", "false", "False", "")
 
 RAW_THROTTLE_SECONDS = 3600  # 1 раз в час на (source, date)
+RAW_TRACKER_MAX_AGE_DAYS = 7  # fix7: чистка записей старше 7 дней
+HEARTBEAT_ROTATE_LINES = 5000  # fix7: порог ротации heartbeat
 
 # ESPN displayName -> краткое русское имя как в schedule.jsonl.
 ALIAS_EN_RU = {
@@ -294,7 +303,8 @@ _MONTHS = {
 _POLY_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 # fix6: разрешённые outcomePrices (строковое сравнение) — событие
-# считается завершённым/разрешённым и НЕ печатается.
+# считается завершённым/разрешённым и НЕ печатается. НЕ удалять —
+# пригодится для 0.7 (фьючерсы Polymarket).
 _RESOLVED_PRICES = ('["1", "0"]', '["0", "1"]')
 
 
@@ -363,19 +373,44 @@ def _schedule_rows() -> List[Dict]:
     return schema.load(SCHEDULE_PATH) if os.path.exists(SCHEDULE_PATH) else []
 
 
-# ---- raw_tracker (fix4: троттлинг raw 1 раз в час на (source,date)) ----
+# ---- raw_tracker (fix4: троттлинг; fix7: чистка >7 дней) ----
 
-def _load_raw_tracker() -> Dict[str, str]:
+def _load_raw_tracker(now_epoch: float = None) -> Dict[str, str]:
+    """Читает data/raw_tracker.json; fix7: удаляет записи, чей last_ts
+    старше 7 дней (сравнение по now_epoch). Лог:
+    "RAW-TRACKER-PRUNE: removed=N kept=M" (один раз за прогон —
+    вызывается один раз в run_once)."""
     if not os.path.exists(RAW_TRACKER_PATH):
         return {}
     try:
         with open(RAW_TRACKER_PATH, encoding="utf-8") as fh:
             d = json.load(fh)
-        if isinstance(d, dict):
-            return {str(k): str(v) for k, v in d.items()}
+        if not isinstance(d, dict):
+            return {}
+        d = {str(k): str(v) for k, v in d.items()}
     except (ValueError, OSError):
-        pass
-    return {}
+        return {}
+    if now_epoch is None:
+        now_epoch = time.time()
+    cutoff = now_epoch - RAW_TRACKER_MAX_AGE_DAYS * 86400
+    kept: Dict[str, str] = {}
+    removed = 0
+    for k, v in d.items():
+        try:
+            dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if dt.timestamp() >= cutoff:
+                kept[k] = v
+            else:
+                removed += 1
+        except (ValueError, AttributeError):
+            # битая метка — считаем протухшей
+            removed += 1
+    if removed:
+        print("RAW-TRACKER-PRUNE: removed={0} kept={1}".format(
+            removed, len(kept)))
+    return kept
 
 
 def _save_raw_tracker(tracker: Dict[str, str]) -> None:
@@ -695,9 +730,8 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
       KALSHI-DATE-MISMATCH {ticker}: sched={d} ticker={date_iso}
     fix5: fallback /series?limit=1000 УДАЛЁН; при markets==0 —
     "KALSHI-GAME-COUNT: 0 (no markets)" и return 0.
-    step4-fix: дата тикера — ET, окно расписания — UTC. Проверка
-    `date_iso in schedule_dates` УБРАНА; вместо неё — _find_schedule_
-    matches_all + дизамбигуация по {date_iso, date_iso+1д}.
+    step4-fix: дата тикера — ET, окно расписания — UTC; дизамбигуация
+    по {date_iso, date_iso+1д} через _find_schedule_matches_all.
     """
     if printed_flags.get("kalshi_series"):
         return None
@@ -806,7 +840,8 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
 
 def _poly_event_is_resolved(ev: Dict) -> bool:
     """fix6: событие разрешено, если outcomePrices первого рынка равен
-    '["1", "0"]' / '["0", "1"]' (строковое сравнение)."""
+    '["1", "0"]' / '["0", "1"]' (строковое сравнение). НЕ удалять —
+    пригодится для 0.7 (фьючерсы Polymarket)."""
     mkts = ev.get("markets")
     if not isinstance(mkts, list) or not mkts:
         return False
@@ -829,6 +864,7 @@ def _poly_filter_games(events: List[Dict],
     Событие — игра окна, если (1) в слаге есть дата YYYY-MM-DD и она
     входит в schedule_dates, И (2) первый рынок события НЕ разрешён
     (outcomePrices не '["1", "0"]'/'["0", "1"]'). До 5 совпавших.
+    НЕ удалять — пригодится для 0.7.
     """
     hits = []
     for ev in events:
@@ -848,7 +884,8 @@ def _poly_filter_games(events: List[Dict],
 
 def _poly_report_live_hits(hits: List[Dict]) -> None:
     """fix6: POLY-LIVE-HIT + POLY-LIVE-MKT по первому неразрешённому
-    рынку (outcomes/outcomePrices/bestBid/bestAsk/clobTokenIds[:40])."""
+    рынку (outcomes/outcomePrices/bestBid/bestAsk/clobTokenIds[:40]).
+    НЕ удалять — пригодится для 0.7."""
     for ev in hits:
         mkts = ev.get("markets")
         if not isinstance(mkts, list):
@@ -857,7 +894,6 @@ def _poly_report_live_hits(hits: List[Dict]) -> None:
         print("POLY-LIVE-HIT: slug={0!r} title={1!r} markets={2} "
               "markets_open={3}".format(
                   ev.get("slug"), ev.get("title"), len(mkts), markets_open))
-        # первый неразрешённый рынок
         live_m = None
         for m in mkts:
             prices = m.get("outcomePrices")
@@ -891,14 +927,14 @@ def _poly_fetch_events(url: str):
 def _poly_nba_probe(markets: List[Dict], printed_flags: Dict,
                     stats: Dict, schedule_dates: set = None) -> None:
     """POLY-TAG-NBA (events?tag_slug=nba): чанки offset 0/150/200/250/
-    300/400 (fix6: 50/100 из fix5 заменены на 150/200, offset=0
-    оставлен как POLY-TAG-NBA).
+    300/400 (fix6).
 
     Фильтр живых игр окна — _poly_filter_games (дата в schedule_dates
     + неразрешённый первый рынок). До 5 POLY-LIVE-HIT + POLY-LIVE-MKT.
     Если по всем офсетам живых игр нет — "POLY-LIVE: none-in-350".
-    Вывод: игры либо отсутствуют в бесплатном фиде, либо доступны
-    только через CLOB — решение по шагу 7.
+    ФИНАЛЬНЫЙ ВЕРДИКТ (fix6): тег nba исчерпан (167 событий, живых игр
+    нет) — игры недоступны в бесплатном Gamma-фиде, фьючерсы —
+    отдельная задача 0.7.
     Всё под одним флагом printed_flags["poly_nba"] (один раз за прогон).
     """
     if printed_flags.get("poly_nba"):
@@ -1035,6 +1071,78 @@ def _sched_norm_line(sched_rows: List[Dict]) -> str:
     return "SCHED_NORM: " + ", ".join(sorted(norms))
 
 
+# ---- fix7: ротация heartbeat (>5000 строк -> heartbeat-YYYY-MM.jsonl.gz) ----
+
+def _heartbeat_month(path: str) -> str:
+    """Месяц для имени архива: из ts первой строки файла, иначе
+    текущая дата UTC -> 'YYYY-MM'."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                ts = obj.get("ts") or ""
+                if isinstance(ts, str) and len(ts) >= 7 and ts[4] == "-":
+                    return ts[:7]
+                break
+    except OSError:
+        pass
+    return datetime.now(timezone.utc).strftime("%Y-%m")
+
+
+def _heartbeat_rotate_if_needed(path: str) -> None:
+    """fix7: при каждом запуске — если файл существует и число строк в
+    нём превышает HEARTBEAT_ROTATE_LINES (5000): сжать текущий файл в
+    heartbeat-YYYY-MM.jsonl.gz (gzip) и начать новый пустой файл.
+    Сжатие — только при достижении порога, не каждый раз.
+    Валидатор validate_odds_store.py не трогается (читает только
+    последний файл по текущему имени).
+    """
+    if not os.path.exists(path):
+        return
+    try:
+        with open(path, encoding="utf-8") as fh:
+            n = sum(1 for line in fh if line.strip())
+    except OSError:
+        return
+    if n <= HEARTBEAT_ROTATE_LINES:
+        return
+    month = _heartbeat_month(path)
+    archive = os.path.join(DATA_DIR, "heartbeat-{0}.jsonl.gz".format(month))
+    # gzip-сжать текущий файл (multi-member допустим; пишем одним членом)
+    tmp_gz = archive + ".tmp." + str(os.getpid())
+    try:
+        with open(path, "rb") as src, gzip.open(tmp_gz, "wb") as dst:
+            while True:
+                chunk = src.read(65536)
+                if not chunk:
+                    break
+                dst.write(chunk)
+        os.replace(tmp_gz, archive)
+    except OSError as exc:
+        print("HEARTBEAT-ROTATE: gzip-failed {0!r}".format(exc))
+        try:
+            if os.path.exists(tmp_gz):
+                os.remove(tmp_gz)
+        except OSError:
+            pass
+        return
+    # начать новый пустой файл
+    try:
+        with open(path, "w", encoding="utf-8"):
+            pass
+    except OSError as exc:
+        print("HEARTBEAT-ROTATE: reset-failed {0!r}".format(exc))
+        return
+    print("HEARTBEAT-ROTATE: lines={0} -> {1}".format(
+        n, os.path.basename(archive)))
+
+
 def run_once() -> Dict:
     t0 = time.time()
     now_epoch = t0
@@ -1048,7 +1156,7 @@ def run_once() -> Dict:
     sched_rows = _schedule_rows()
     matches_observed = len(sched_rows)
     seen_ids = set()
-    tracker = _load_raw_tracker()
+    tracker = _load_raw_tracker(now_epoch)  # fix7: чистка >7 дней
     espn_ok = False
     kalshi_ok = False
     poly_ok = False
@@ -1082,6 +1190,8 @@ def run_once() -> Dict:
         sources_ok=stats["sources_ok"], sources_total=stats["sources_total"],
         clock_sanity_violations=0, cycle_duration_ms=cycle_ms)
     os.makedirs(DATA_DIR, exist_ok=True)
+    # fix7: ротация heartbeat перед append (порог 5000 строк)
+    _heartbeat_rotate_if_needed(HEARTBEAT_PATH)
     with open(HEARTBEAT_PATH, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(hb, ensure_ascii=False, sort_keys=True) + "\n")
     stale = odds_mod.heartbeat_stale(HEARTBEAT_PATH)
