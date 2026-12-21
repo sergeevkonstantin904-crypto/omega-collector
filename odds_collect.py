@@ -116,26 +116,40 @@ K3.5 4B-step4 (KALSHI MAPPING + Polymarket разведка игр, одна и�
      тронуты.
 
 K3.5 4B-fix5 (два хвоста, одна итерация):
-  1) PHX/PHO: три-код Финикса пропущен в TRICODE_RU (4 пропуска) —
-     добавлены "PHX": "Финикс" и исторический алиас "PHO": "Финикс"
-     (значения совпадают, дубликата ключей нет).
-  2) Kalshi fallback /series?limit=1000 УДАЛЁН (KXNBAGAME подтвердился,
-     ветка N=0 стала мёртвым кодом): удалены KALSHI_SERIES_URL и блок
-     fallback; при markets==0 печатается "KALSHI-GAME-COUNT: 0
-     (no markets)" и return 0.
-  3) Polymarket — последняя разведка игр (один раз за прогон, под тем
-     же флагом poly_nba):
-     a) /events?closed=false&tag_slug=nba&limit=50&offset=50 ->
-        "POLY-TAG-OFFSET50: N events"; тот же фильтр ('vs' ИЛИ дата
-        YYYY-MM-DD), до 5 POLY-GAME-HIT с POLY-GAME-MKT.
-     b) /events?closed=false&tag_slug=nba&limit=50&offset=100 ->
-        "POLY-TAG-OFFSET100: N events" + тот же фильтр.
-     c) если оба по нулям — "POLY-GAME: none-in-150-total" (исключает
-        повтор none-in-tag-50); Polymarket-игры недоступны в бесплатном
-        Gamma-фиде — в SUMMARY строка POLYMARKET остаётся "(mapping
-        pending)", честная фиксация ограничения источника.
-     d) старый запрос limit=50 offset=0 оставлен (даёт POLY-TAG-NBA:
-        N events); фильтр покрывает все три чанка (0/50/100).
+  1) PHX/PHO: три-код Финикса добавлен в TRICODE_RU ("PHX": "Финикс",
+     "PHO": "Финикс" — исторический алиас, значения совпадают).
+  2) Kalshi fallback /series?limit=1000 УДАЛЁН; при markets==0 —
+     "KALSHI-GAME-COUNT: 0 (no markets)" и return 0.
+  3) Polymarket — разведка игр по чанкам offset 50/100 (под флагом
+     poly_nba); при нулях — "POLY-GAME: none-in-150-total".
+
+K3.5 4B-fix6 (последняя итерация по Polymarket):
+  1) POLYMARKET — сканируем тег глубже и фильтруем по окну:
+     a) запросы /events?closed=false&tag_slug=nba&limit=50 с offset
+        150, 200, 250, 300, 400 (по одному разу за прогон). Для
+        каждого печатается только счётчик: "POLY-TAG-OFFSET150: N" и
+        т.д. (OFFSET50/OFFSET100 из fix5 ЗАМЕНЕНЫ на 150/200; offset=0
+        оставлен как POLY-TAG-NBA).
+     b) ФИЛЬТР ХИТОВ УЖЕСТОЧЁН (_poly_filter_games): событие — игра
+        окна, если (1) в слаге есть дата YYYY-MM-DD И эта дата входит
+        в {schedule_dates} (множество дат окна передаётся в probe),
+        И (2) первый рынок события НЕ разрешён: outcomePrices не
+        '["1", "0"]' / '["0", "1"]' (строковое сравнение). Прошедшие
+        и разрешённые игры (например nba-chi-cha-2026-11-25 с prices
+        1/0) НЕ печатаются.
+     c) Для живых хитов (до 5 за прогон):
+        "POLY-LIVE-HIT: slug=... title=... markets=N markets_open=M"
+        где markets_open = число рынков с closed=false; и по ПЕРВОМУ
+        неразрешённому рынку: "POLY-LIVE-MKT: question=... outcomes=...
+        outcomePrices=... bestBid=... bestAsk=... clobTokenIds(первые
+        40 символов)". По clobTokenIds на шаге 7 решим, откуда брать
+        цену (Gamma-поле vs CLOB-эндпоинт).
+     d) если по всем офсетам живых игр нет — "POLY-LIVE: none-in-350".
+        Вывод фиксируется в docstring: игры либо отсутствуют в
+        бесплатном фиде, либо доступны только через CLOB — решение по
+        шагу 7.
+  2) МЕЛКОЕ: удалена неиспользуемая константа POLY_TAG_MKTS_URL.
+  3) Всё прочее не тронуто.
 
 TODO(следующий мажорный фикс, НЕ делать сейчас):
   - heartbeat.jsonl растёт на ~288 строк/день без ротации — добавить
@@ -188,12 +202,16 @@ POLYMARKET_BASE = "https://gamma-api.polymarket.com"
 POLYMARKET_URL = POLYMARKET_BASE + "/markets?closed=false&limit=500"
 POLY_TAG_EVENTS_URL = (POLYMARKET_BASE +
                        "/events?closed=false&tag_slug=nba&limit=50")
-POLY_TAG_EVENTS_OFFSET50_URL = (POLYMARKET_BASE +
-                                "/events?closed=false&tag_slug=nba&limit=50&offset=50")
-POLY_TAG_EVENTS_OFFSET100_URL = (POLYMARKET_BASE +
-                                 "/events?closed=false&tag_slug=nba&limit=50&offset=100")
-POLY_TAG_MKTS_URL = (POLYMARKET_BASE +
-                     "/markets?closed=false&tag_slug=nba&limit=100")
+POLY_TAG_EVENTS_OFFSET150_URL = (POLYMARKET_BASE +
+                                 "/events?closed=false&tag_slug=nba&limit=50&offset=150")
+POLY_TAG_EVENTS_OFFSET200_URL = (POLYMARKET_BASE +
+                                 "/events?closed=false&tag_slug=nba&limit=50&offset=200")
+POLY_TAG_EVENTS_OFFSET250_URL = (POLYMARKET_BASE +
+                                 "/events?closed=false&tag_slug=nba&limit=50&offset=250")
+POLY_TAG_EVENTS_OFFSET300_URL = (POLYMARKET_BASE +
+                                 "/events?closed=false&tag_slug=nba&limit=50&offset=300")
+POLY_TAG_EVENTS_OFFSET400_URL = (POLYMARKET_BASE +
+                                 "/events?closed=false&tag_slug=nba&limit=50&offset=400")
 
 ESPN_URL_TEMPLATE = ("https://site.api.espn.com/apis/site/v2/sports/"
                      "basketball/nba/scoreboard?dates={date}")
@@ -247,8 +265,7 @@ ALIAS_EN_RU = {
 
 # K3.5 4B-step4: NBA-трикоды -> краткое русское имя как в schedule.jsonl.
 # Сверено с SCHED_NORM. Трикод вне таблицы -> KALSHI-UNKNOWN-TRICODE.
-# fix5: добавлены PHX (Финикс) и PHO (исторический алиас, значения
-# совпадают — дубликата ключей нет).
+# fix5: добавлены PHX (Финикс) и PHO (исторический алиас).
 TRICODE_RU = {
     "ATL": "Атланта", "BOS": "Бостон", "BKN": "Бруклин",
     "CHA": "Шарлотт", "CHI": "Чикаго", "CLE": "Кливленд",
@@ -273,8 +290,12 @@ _MONTHS = {
     "NOV": "11", "DEC": "12",
 }
 
-# Маркеры игр Polymarket внутри тега nba: 'vs' или дата YYYY-MM-DD.
+# Маркер даты в слаге события Polymarket: YYYY-MM-DD.
 _POLY_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+# fix6: разрешённые outcomePrices (строковое сравнение) — событие
+# считается завершённым/разрешённым и НЕ печатается.
+_RESOLVED_PRICES = ('["1", "0"]', '["0", "1"]')
 
 
 def utcnow() -> str:
@@ -672,15 +693,11 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
       KALSHI-SKIP {ticker}: outside schedule window
       KALSHI-UNKNOWN-TRICODE: XXX
       KALSHI-DATE-MISMATCH {ticker}: sched={d} ticker={date_iso}
-    fix5: fallback /series?limit=1000 УДАЛЁН (KXNBAGAME подтвердился,
-    ветка N=0 стала мёртвым кодом); при markets==0 печатается
+    fix5: fallback /series?limit=1000 УДАЛЁН; при markets==0 —
     "KALSHI-GAME-COUNT: 0 (no markets)" и return 0.
-
     step4-fix: дата тикера — ET, окно расписания — UTC. Проверка
     `date_iso in schedule_dates` УБРАНА; вместо неё — _find_schedule_
     matches_all + дизамбигуация по {date_iso, date_iso+1д}.
-    schedule_dates больше не используется (оставлен в сигнатуре для
-    совместимости вызова).
     """
     if printed_flags.get("kalshi_series"):
         return None
@@ -695,7 +712,6 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
         markets = []
     print("KALSHI-GAME-COUNT: {0}".format(len(markets)))
     if not markets:
-        # fix5: fallback /series удалён; KXNBAGAME подтвердился.
         print("KALSHI-GAME-COUNT: 0 (no markets)")
         return 0
     written = 0
@@ -727,13 +743,11 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
             print("KALSHI-UNKNOWN-TRICODE: {0}".format(side_code))
             skipped += 1
             continue
-        # step4-fix: все совпадения по именам (без фильтра по дате)
         matches = _find_schedule_matches_all(sched_rows, ru1, ru2)
         if not matches:
             skipped += 1
             print("KALSHI-SKIP {0}: outside schedule window".format(ticker))
             continue
-        # дизамбигуация по дате: UTC-дата == ET-дате или на день больше
         allowed = {date_iso, _next_date(date_iso)}
         srow = None
         for r in matches:
@@ -747,7 +761,6 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
             d = odds_mod._date_iso(srow.get("kickoff") or "")
             print("KALSHI-DATE-MISMATCH {0}: sched={1} ticker={2}".format(
                 ticker, d, date_iso))
-        # сторона: side_code == три-код home команды -> home, иначе away
         home_ru = srow.get("home") or ""
         if TRICODE_RU.get(side_code) == home_ru:
             side = "home"
@@ -789,33 +802,80 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
     return written
 
 
-# ---- step4: POLYMARKET разведка игр внутри тега (один раз за прогон) ----
+# ---- step4/fix6: POLYMARKET разведка живых игр окна (один раз за прогон) ----
 
-def _poly_filter_games(events: List[Dict]) -> List[Dict]:
-    """Локальный фильтр событий-игр: slug содержит 'vs' ИЛИ дату
-    YYYY-MM-DD. Возвращает до 5 совпавших."""
+def _poly_event_is_resolved(ev: Dict) -> bool:
+    """fix6: событие разрешено, если outcomePrices первого рынка равен
+    '["1", "0"]' / '["0", "1"]' (строковое сравнение)."""
+    mkts = ev.get("markets")
+    if not isinstance(mkts, list) or not mkts:
+        return False
+    m0 = mkts[0]
+    prices = m0.get("outcomePrices")
+    if isinstance(prices, str):
+        return prices.strip() in _RESOLVED_PRICES
+    return False
+
+
+def _poly_slug_date(slug: str) -> Optional[str]:
+    m = _POLY_DATE_RE.search(slug or "")
+    return m.group(0) if m else None
+
+
+def _poly_filter_games(events: List[Dict],
+                       schedule_dates: set) -> List[Dict]:
+    """fix6: ужесточённый фильтр живых игр окна.
+
+    Событие — игра окна, если (1) в слаге есть дата YYYY-MM-DD и она
+    входит в schedule_dates, И (2) первый рынок события НЕ разрешён
+    (outcomePrices не '["1", "0"]'/'["0", "1"]'). До 5 совпавших.
+    """
     hits = []
     for ev in events:
-        slug = (ev.get("slug") or "")
-        if "vs" in slug.lower() or _POLY_DATE_RE.search(slug):
-            hits.append(ev)
-            if len(hits) >= 5:
-                break
+        slug = ev.get("slug") or ""
+        d = _poly_slug_date(slug)
+        if not d:
+            continue
+        if schedule_dates and d not in schedule_dates:
+            continue
+        if _poly_event_is_resolved(ev):
+            continue
+        hits.append(ev)
+        if len(hits) >= 5:
+            break
     return hits
 
 
-def _poly_report_hits(hits: List[Dict]) -> None:
+def _poly_report_live_hits(hits: List[Dict]) -> None:
+    """fix6: POLY-LIVE-HIT + POLY-LIVE-MKT по первому неразрешённому
+    рынку (outcomes/outcomePrices/bestBid/bestAsk/clobTokenIds[:40])."""
     for ev in hits:
         mkts = ev.get("markets")
-        n_mkts = len(mkts) if isinstance(mkts, list) else None
-        print("POLY-GAME-HIT: slug={0!r} title={1!r} markets={2}".format(
-            ev.get("slug"), ev.get("title"), n_mkts))
-        if isinstance(mkts, list) and mkts:
-            m0 = mkts[0]
-            print("POLY-GAME-MKT: question={0!r} outcomePrices={1!r} "
-                  "bestBid={2!r} bestAsk={3!r}".format(
-                      m0.get("question"), m0.get("outcomePrices"),
-                      m0.get("bestBid"), m0.get("bestAsk")))
+        if not isinstance(mkts, list):
+            mkts = []
+        markets_open = sum(1 for m in mkts if m.get("closed") is False)
+        print("POLY-LIVE-HIT: slug={0!r} title={1!r} markets={2} "
+              "markets_open={3}".format(
+                  ev.get("slug"), ev.get("title"), len(mkts), markets_open))
+        # первый неразрешённый рынок
+        live_m = None
+        for m in mkts:
+            prices = m.get("outcomePrices")
+            if not (isinstance(prices, str) and
+                    prices.strip() in _RESOLVED_PRICES):
+                live_m = m
+                break
+        if live_m is None:
+            continue
+        clob = live_m.get("clobTokenIds")
+        clob_str = clob if isinstance(clob, str) else json.dumps(
+            clob, ensure_ascii=False)
+        print("POLY-LIVE-MKT: question={0!r} outcomes={1!r} "
+              "outcomePrices={2!r} bestBid={3!r} bestAsk={4!r} "
+              "clobTokenIds={5!r}".format(
+                  live_m.get("question"), live_m.get("outcomes"),
+                  live_m.get("outcomePrices"), live_m.get("bestBid"),
+                  live_m.get("bestAsk"), (clob_str or "")[:40]))
 
 
 def _poly_fetch_events(url: str):
@@ -829,42 +889,44 @@ def _poly_fetch_events(url: str):
 
 
 def _poly_nba_probe(markets: List[Dict], printed_flags: Dict,
-                    stats: Dict) -> None:
-    """POLY-TAG-NBA (events?tag_slug=nba): чанки offset 0/50/100.
+                    stats: Dict, schedule_dates: set = None) -> None:
+    """POLY-TAG-NBA (events?tag_slug=nba): чанки offset 0/150/200/250/
+    300/400 (fix6: 50/100 из fix5 заменены на 150/200, offset=0
+    оставлен как POLY-TAG-NBA).
 
-    fix5: последняя разведка игр — три чанка по 50 (offset 0/50/100),
-    тот же фильтр ('vs' ИЛИ дата YYYY-MM-DD). Если все три по нулям —
-    "POLY-GAME: none-in-150-total" (исключает повтор none-in-tag-50);
-    Polymarket-игры недоступны в бесплатном Gamma-фиде — в SUMMARY
-    строка POLYMARKET остаётся "(mapping pending)". Старый запрос
-    offset=0 оставлен (даёт POLY-TAG-NBA: N events). Всё под одним
-    флагом printed_flags["poly_nba"] (один раз за прогон).
+    Фильтр живых игр окна — _poly_filter_games (дата в schedule_dates
+    + неразрешённый первый рынок). До 5 POLY-LIVE-HIT + POLY-LIVE-MKT.
+    Если по всем офсетам живых игр нет — "POLY-LIVE: none-in-350".
+    Вывод: игры либо отсутствуют в бесплатном фиде, либо доступны
+    только через CLOB — решение по шагу 7.
+    Всё под одним флагом printed_flags["poly_nba"] (один раз за прогон).
     """
     if printed_flags.get("poly_nba"):
         return
     printed_flags["poly_nba"] = True
+    schedule_dates = schedule_dates or set()
 
-    events0, err0 = _poly_fetch_events(POLY_TAG_EVENTS_URL)
-    if err0:
-        print("POLY-TAG-NBA: fetch-failed {0!r}".format(err0))
-    print("POLY-TAG-NBA: {0} events".format(len(events0)))
+    chunks = [
+        ("POLY-TAG-NBA", POLY_TAG_EVENTS_URL),
+        ("POLY-TAG-OFFSET150", POLY_TAG_EVENTS_OFFSET150_URL),
+        ("POLY-TAG-OFFSET200", POLY_TAG_EVENTS_OFFSET200_URL),
+        ("POLY-TAG-OFFSET250", POLY_TAG_EVENTS_OFFSET250_URL),
+        ("POLY-TAG-OFFSET300", POLY_TAG_EVENTS_OFFSET300_URL),
+        ("POLY-TAG-OFFSET400", POLY_TAG_EVENTS_OFFSET400_URL),
+    ]
+    all_events: List[Dict] = []
+    for label, url in chunks:
+        evs, err = _poly_fetch_events(url)
+        if err:
+            print("{0}: fetch-failed {1!r}".format(label, err))
+        print("{0}: {1}".format(label, len(evs)))
+        all_events.extend(evs)
 
-    events50, err50 = _poly_fetch_events(POLY_TAG_EVENTS_OFFSET50_URL)
-    if err50:
-        print("POLY-TAG-OFFSET50: fetch-failed {0!r}".format(err50))
-    print("POLY-TAG-OFFSET50: {0} events".format(len(events50)))
-
-    events100, err100 = _poly_fetch_events(POLY_TAG_EVENTS_OFFSET100_URL)
-    if err100:
-        print("POLY-TAG-OFFSET100: fetch-failed {0!r}".format(err100))
-    print("POLY-TAG-OFFSET100: {0} events".format(len(events100)))
-
-    all_events = list(events0) + list(events50) + list(events100)
-    hits = _poly_filter_games(all_events)
+    hits = _poly_filter_games(all_events, schedule_dates)
     if hits:
-        _poly_report_hits(hits)
+        _poly_report_live_hits(hits)
     else:
-        print("POLY-GAME: none-in-150-total")
+        print("POLY-LIVE: none-in-350")
     print("POLY: got {0}".format(len(markets)))
 
 
@@ -896,7 +958,6 @@ def _kalshi_once(date: str, ts: str, stats: Dict, tracker: Dict[str, str],
         stats["odds_absent"] += 1
         print("KALSHI {0}: odds_absent (markets=0)".format(date))
         return False
-    # step4: KALSHI MAPPING (один раз за прогон; пишет odds_log)
     _kalshi_series_probe(printed_flags, stats, ts, sched_rows,
                          schedule_dates)
     stats["odds_absent"] += 1
@@ -907,7 +968,7 @@ def _kalshi_once(date: str, ts: str, stats: Dict, tracker: Dict[str, str],
 
 def _polymarket_once(date: str, ts: str, stats: Dict,
                      tracker: Dict[str, str], now_epoch: float,
-                     printed_flags: Dict) -> bool:
+                     printed_flags: Dict, schedule_dates: set) -> bool:
     """Возвращает True, если Polymarket успешно ответил с markets>0."""
     if not ENABLE_POLYMARKET:
         print("POLYMARKET {0}: disabled".format(date))
@@ -933,8 +994,7 @@ def _polymarket_once(date: str, ts: str, stats: Dict,
         stats["odds_absent"] += 1
         print("POLYMARKET {0}: odds_absent (markets=0)".format(date))
         return False
-    # step4/fix5: разведка игр внутри тега (один раз за прогон, весь блок под флагом)
-    _poly_nba_probe(markets, printed_flags, stats)
+    _poly_nba_probe(markets, printed_flags, stats, schedule_dates)
     stats["odds_absent"] += 1
     print("POLYMARKET {0}: markets={1} (mapping pending, odds_absent)".format(
         date, len(markets)))
@@ -992,7 +1052,6 @@ def run_once() -> Dict:
     espn_ok = False
     kalshi_ok = False
     poly_ok = False
-    # step4: флаги разведки/mapping — один раз за ПРОГОН (не за дату)
     printed_flags: Dict = {}
     print(_sched_norm_line(sched_rows))
     if not dates:
@@ -1012,7 +1071,7 @@ def run_once() -> Dict:
         breakdown["kalshi"] += stats["odds_absent"] - before2
         before3 = stats["odds_absent"]
         if _polymarket_once(date, ts, stats, tracker, now_epoch,
-                            printed_flags):
+                            printed_flags, schedule_dates):
             poly_ok = True
         breakdown["polymarket"] += stats["odds_absent"] - before3
     stats["sources_ok"] = int(espn_ok) + int(kalshi_ok) + int(poly_ok)
