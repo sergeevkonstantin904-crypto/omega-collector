@@ -12,7 +12,6 @@ import unicodedata
 OUT = "data/results_nba.jsonl"
 
 TEAM_MAP = {
-    # display names
     "Atlanta Hawks": "atlanta", "Boston Celtics": "boston",
     "Brooklyn Nets": "bruklin", "Charlotte Hornets": "sharlott",
     "Chicago Bulls": "chikago", "Cleveland Cavaliers": "klivlend",
@@ -29,7 +28,6 @@ TEAM_MAP = {
     "Portland Trail Blazers": "portlend", "Sacramento Kings": "sakramento",
     "San Antonio Spurs": "sanantonio", "Toronto Raptors": "toronto",
     "Utah Jazz": "yuta", "Washington Wizards": "vashington",
-    # tricodes (fallback)
     "ATL": "atlanta", "BOS": "boston", "BKN": "bruklin",
     "CHA": "sharlott", "CHI": "chikago", "CLE": "klivlend",
     "DAL": "dallas", "DEN": "denver", "DET": "detroyt",
@@ -94,7 +92,7 @@ def extract_result(e):
 
 
 def main():
-    files = sorted(glob.glob(RAW_GLOB := "data/raw/*.jsonl.gz"))
+    files = sorted(glob.glob("data/raw/*.jsonl.gz"))
     espn_files = [f for f in files if "espn" in os.path.basename(f).lower()]
     print(f"NBA-RAW: files={len(files)} espn_files={len(espn_files)}")
     if not espn_files:
@@ -172,7 +170,6 @@ def main():
     for t in sorted(unknown):
         print(f"NBA-UNKNOWN-TEAM: {t}")
     if post_events == 0 and debug_shown < 3:
-        # show a sample raw record so the structure is visible
         try:
             with gzip.open(espn_files[0], "rt", encoding="utf-8") as f:
                 sample = next((ln for ln in f if ln.strip()), "")
