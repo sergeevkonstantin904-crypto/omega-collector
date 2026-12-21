@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # A1: multi-league FBref results loader (epl, esp, ita, ger)
 # Idempotent: re-runs write nothing new (skipped == total).
-# Columns are mapped by header names, not positions (handles xG columns).
+# Columns are mapped by header names, not positions (handles xG / Round columns).
 import csv
 import json
 import os
@@ -33,12 +33,17 @@ ITA_TEAMS = [
     "Lazio", "Lecce", "Milan", "Napoli", "Parma", "Pisa",
     "Roma", "Sassuolo", "Torino", "Udinese",
 ]
+# FBref uses English spellings for Bundesliga clubs; variants included
+# for clubs where the schedule table naming may differ.
 GER_TEAMS = [
-    "Augsburg", "Bayer Leverkusen", "Bayern München", "Borussia Dortmund",
+    "Augsburg", "Bayern Munich", "Borussia Dortmund",
     "Borussia Mönchengladbach", "Eintracht Frankfurt", "Freiburg",
-    "Hamburger SV", "Heidenheim", "Hoffenheim", "Köln", "Mainz 05",
+    "Hamburger SV", "Heidenheim", "Hoffenheim", "FC Köln", "Mainz 05",
     "RB Leipzig", "St. Pauli", "Union Berlin", "Werder Bremen",
-    "Wolfsburg", "Stuttgart",
+    "Wolfsburg", "Stuttgart", "Bayer Leverkusen",
+    # accepted variants
+    "Bayern München", "1. FC Köln", "VfB Stuttgart", "SC Freiburg",
+    "TSG Hoffenheim", "Bayer 04 Leverkusen", "1. FSV Mainz 05",
 ]
 TEAM_SETS = {
     "epl": set(EPL_TEAMS),
@@ -53,7 +58,7 @@ NEEDED = ["Wk", "Day", "Date", "Time", "Home", "Score", "Away"]
 def find_header(rows):
     for i, row in enumerate(rows):
         cells = [c.strip() for c in row]
-        if cells and cells[0] == "Wk" and "Date" in cells and "Home" in cells:
+        if "Wk" in cells and "Date" in cells and "Home" in cells:
             colmap = {name: cells.index(name) for name in NEEDED if name in cells}
             if len(colmap) == len(NEEDED):
                 return i, colmap
