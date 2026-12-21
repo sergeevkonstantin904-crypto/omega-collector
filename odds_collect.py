@@ -30,6 +30,23 @@ K3.5 4B-fix2:
      spread/total — odds_absent (h2h не выдумываем), но с видимыми
      значениями в логе.
 
+K3.5 4B-fix3b: живая структура o['moneyline'] — это
+  {"home": {"close": {"odds": "-102"}, "open": {"odds": "+100"}},
+   "away": {"close": {"odds": "-116"}, "open": {"odds": "-119"}}}
+Парсер: _ml_side(side_obj) -> (val, status): close, если не пусто/OFF ->
+status "open"; иначе open -> status "suspended"; иначе (None, None).
+Статус стороны; если стороны расходятся — "suspended" (осторожнее) с
+печатью расхождения. open НИКОГДА не записывается как "open".
+Старые ветки (dict со строковыми home/away, строка "BOS -150") —
+fallback после нового. Это закрывает и GSW-Nuggets (close=OFF,
+open=+114/-135): запись с market_status="suspended" честна.
+
+K3.5 4B-fix3c: диагностика moneyline урезана до значений:
+  "ESPN {date} {home} vs {away}: ml_diag close=(h,a) open=(h,a)
+   details={details}"
+— без ссылок DraftKings/tracking. Строки MATCHKEY и UNLINKED не
+тронуты.
+
 Пишет:
   data/odds_log.jsonl        (SHA-цепочка, resolution_seconds=300)
   data/heartbeat.jsonl       (append, без цепочки)
@@ -215,6 +232,8 @@ def _find_schedule_match(sched_rows: List[Dict], home_espn: str,
     """
     nh = _norm_espn_name(home_espn)
     na = _norm_espn_name(away_espn)
+    if not nh or not na:
+        return None
     for r in sched_rows:
         if (_norm_sched_name(r.get("home")) == nh and
                 _norm_sched_name(r.get("away")) == na):
@@ -223,9 +242,107 @@ def _find_schedule_match(sched_rows: List[Dict], home_espn: str,
     for r in sched_rows:
         rh = _norm_sched_name(r.get("home"))
         ra = _norm_sched_name(r.get("away"))
-        if {rh, ra} == {nh, na}:
+        if rh and ra and {rh, ra} == {nh, na}:
             return r
     return None
+
+
+def _ml_side(side_obj) -> tuple:
+    """(val, status) из стороны moneyline: close -> open -> None.
+
+    close не пусто/OFF -> (close_odds, "open");
+    иначе open не пусто/OFF -> (open_odds, "suspended");
+    иначе (None, None). open НИКОГДА не возвращается как "open".
+    """
+    if not isinstance(side_obj, dict):
+        return None, None
+    close_odds = (side_obj.get("close") or {}).get("odds")
+    if close_odds not in (None, "", "OFF"):
+        return close_odds, "open"
+    open_odds = (side_obj.get("open") or {}).get("odds")
+    if open_odds not in (None, "", "OFF"):
+        return open_odds, "suspended"
+    return None, None
+
+
+def _parse_moneyline_field(o: Dict, home_espn: str,
+                           away_espn: str) -> tuple:
+    """Пытается вытащить moneyline из o['moneyline'].
+
+    Новый формат (fix3b): {"home": {"close": {"odds": "..."},
+    "open": {"odds": "..."}}, "away": {...}}. Возвращает
+    (home_ml, away_ml, status, diag_str). Fallback: dict со строковыми
+    home/away и строка "BOS -150". Если ничего — (None, None, None, diag).
+    """
+    ml = o.get("moneyline")
+    diag = _ml_diag(o, ml)
+    if isinstance(ml, dict):
+        # новый формат: home/away — объекты с close/open
+        if isinstance(ml.get("home"), dict) or isinstance(ml.get("away"), dict):
+            h, sh = _ml_side(ml.get("home"))
+            a, sa = _ml_side(ml.get("away"))
+            if h is not None and a is not None:
+                if sh == sa:
+                    status = sh
+                else:
+                    status = "suspended"  # осторожнее; расхождение — в лог
+                    print("ESPN moneyline status mismatch: home={0} "
+                          "away={1} -> suspended".format(sh, sa))
+                return h, a, status, diag
+            return None, None, None, diag
+        # старый формат: {"home": "-160", "away": "+140"}
+        h = ml.get("home")
+        a = ml.get("away")
+        if h is not None and a is not None:
+            return h, a, "open", diag
+        return None, None, None, diag
+    if isinstance(ml, str) and ml.strip():
+        # строка "BOS -150" / "BOS -150, LAL +130"
+        parts = [p.strip() for p in ml.split(",") if p.strip()]
+        found = {}
+        for p in parts:
+            toks = p.split()
+            if len(toks) >= 2:
+                found[toks[0].upper()] = toks[-1]
+
+        def _tag(name: str) -> str:
+            words = [w for w in name.replace(".", " ").split() if w]
+            if len(words) >= 2:
+                return (words[0][0] + words[-1][0]).upper()
+            return words[0][:3].upper() if words else ""
+
+        h_tag = _tag(home_espn)
+        a_tag = _tag(away_espn)
+        if h_tag in found and a_tag in found:
+            return found[h_tag], found[a_tag], "open", diag
+        if len(found) == 2:
+            vals = list(found.values())
+            return vals[0], vals[1], "open", diag
+    return None, None, None, diag
+
+
+def _ml_diag(o: Dict, ml) -> str:
+    """Короткая диагностика moneyline: close=(h,a) open=(h,a) details.
+
+    fix3c: только значения, без ссылок DraftKings/tracking и без ключей
+    homeTeamOdds. Формат:
+      close=(h,a) open=(h,a) details={details}
+    """
+    def _one(side_obj):
+        if isinstance(side_obj, dict):
+            c = (side_obj.get("close") or {}).get("odds")
+            op = (side_obj.get("open") or {}).get("odds")
+            return c, op
+        return None, None
+    if isinstance(ml, dict) and (
+            isinstance(ml.get("home"), dict) or
+            isinstance(ml.get("away"), dict)):
+        hc, ho = _one(ml.get("home"))
+        ac, ao = _one(ml.get("away"))
+        return "close=({0},{1}) open=({2},{3}) details={4!r}".format(
+            hc, ac, ho, ao, o.get("details"))
+    return "close=(None,None) open=(None,None) details={0!r}".format(
+        o.get("details"))
 
 
 def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
@@ -301,26 +418,21 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
         away_odds_obj = o.get("awayTeamOdds") or {}
         home_ml = home_odds_obj.get("moneyLine")
         away_ml = away_odds_obj.get("moneyLine")
+        status = "open"
         if home_ml is None or away_ml is None:
-            # диагностика moneyline (п.3): видимые значения в лог
-            print("ESPN {0} {1} vs {2}: moneyline diagnostic "
-                  "moneyline={3!r} details={4!r} homeTeamOdds_keys={5} "
-                  "homeTeamOdds.moneyLine={6!r} awayTeamOdds.moneyLine={7!r}"
-                  .format(date, home_espn, away_espn,
-                          o.get("moneyline"), o.get("details"),
-                          sorted(home_odds_obj.keys()),
-                          home_odds_obj.get("moneyLine"),
-                          away_odds_obj.get("moneyLine")))
-            # moneyline может быть словарём {"home": "-160", "away": "+140"}
-            # или строкой "BOS -150" — пробуем разобрать
-            hm, am = _parse_moneyline_field(o, home_espn, away_espn)
+            # диагностика moneyline (п.3, fix3c) — коротко
+            diag_str = _ml_diag(o, o.get("moneyline"))
+            print("ESPN {0} {1} vs {2}: ml_diag {3}".format(
+                date, home_espn, away_espn, diag_str))
+            # fix3b: новый парсер структуры close/open (+ fallback)
+            hm, am, st, _ = _parse_moneyline_field(o, home_espn, away_espn)
             if hm is None or am is None:
                 diag["absent"] += 1
                 stats["odds_absent"] += 1
                 print("ESPN {0} {1} vs {2}: odds_absent (no moneyline, "
                       "spread/total only)".format(date, home_espn, away_espn))
                 continue
-            home_ml, away_ml = hm, am
+            home_ml, away_ml, status = hm, am, (st or "open")
         h_dec = odds_mod.american_to_decimal(home_ml)
         a_dec = odds_mod.american_to_decimal(away_ml)
         if h_dec is None or a_dec is None:
@@ -339,7 +451,7 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
                 "market": "h2h",
                 "odds": val,
                 "side": side,
-                "market_status": "open",
+                "market_status": status,
                 "betDelay": None,
                 "suspendReason": None,
                 "price_class": "observed",
@@ -353,47 +465,6 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
     print("ESPN {0}: events={1}, with_odds={2}, absent={3}".format(
         date, diag["events"], diag["with_odds"], diag["absent"]))
     return diag
-
-
-def _parse_moneyline_field(o: Dict, home_espn: str,
-                           away_espn: str) -> tuple:
-    """Пытается вытащить moneyline из o['moneyline'] (dict или строка).
-
-    Возвращает (home_ml, away_ml) или (None, None). Поддерживает:
-      {"home": "-160", "away": "+140"} (значения str/int);
-      "BOS -150" / "BOS -150, LAL +130" (ищем по токену команды).
-    """
-    ml = o.get("moneyline")
-    if isinstance(ml, dict):
-        h = ml.get("home")
-        a = ml.get("away")
-        if h is not None and a is not None:
-            return h, a
-        return None, None
-    if isinstance(ml, str) and ml.strip():
-        # "BOS -150" или "BOS -150, LAL +130"
-        parts = [p.strip() for p in ml.split(",") if p.strip()]
-        found = {}
-        for p in parts:
-            toks = p.split()
-            if len(toks) >= 2:
-                tag = toks[0]
-                val = toks[-1]
-                found[tag.upper()] = val
-        # сопоставляем тег с ESPN-именами (первые буквы)
-        def _tag(name: str) -> str:
-            words = [w for w in name.replace(".", " ").split() if w]
-            if len(words) >= 2:
-                return (words[0][0] + words[-1][0]).upper()
-            return words[0][:3].upper() if words else ""
-        h_tag = _tag(home_espn)
-        a_tag = _tag(away_espn)
-        if h_tag in found and a_tag in found:
-            return found[h_tag], found[a_tag]
-        if len(found) == 2:
-            vals = list(found.values())
-            return vals[0], vals[1]
-    return None, None
 
 
 def _find_match_id(sched_rows: List[Dict], home: str, away: str,
