@@ -13,6 +13,13 @@ home_norm/away_norm из match_id расписания (сверка на 21 м�
 приёмка, не реализация). Вторая таблица запрещена: разъедутся на
 первом же имени.
 
+K3.5 4B-fix3a: порядок операций в norm_team исправлен — сначала
+посимвольный транслит кириллицы по _TRANSLIT (латиница не трогается),
+ПОТОМ чистка пунктуации/пробелов и удаление токенов FC/WK/ЖК. Раньше
+_NON_ALNUM_RE ([^0-9a-z]+) вырезал кириллицу до транслита, таблица
+никогда не применялась ("Вашингтон" -> ""), и "" == "" находило
+первую строку расписания (все MATCHKEY указывали на один матч).
+
 ОГРАНИЧЕНИЯ СРЕДЫ (фиксируются в коде и в логе, не скрываются):
   - GitHub Actions не даёт интервал короче 5 минут: resolution_seconds=300
     в каждой строке odds_log и в heartbeat; каденс 60–120 с недостижим —
@@ -75,19 +82,21 @@ HEARTBEAT_KEYS = ("tick", "ts", "matches_observed", "sources_ok",
                   "cycle_duration_ms", "resolution_seconds")
 
 
-def _translit_token(tok: str) -> str:
-    return "".join(_TRANSLIT.get(ch, ch) for ch in tok)
-
-
 def norm_team(name: str) -> str:
     """Название команды -> нормализованный латинский токен (§3.3).
 
-    lower, транслит кириллицы, удаление токенов FC/WK/ЖК (как отдельных
-    слов), пунктуация -> пробел, одинарные пробелы. Токены склеиваются
-    без разделителя (match_id в расписании: "Орландо"->orlando,
-    "Оклахома"->oklakhoma, "Филадельфия"->filadelfiya).
+    Порядок (fix3a): lower, ё->е, ПОСИМВОЛЬНЫЙ транслит кириллицы по
+    _TRANSLIT (латиница не трогается), затем пунктуация -> пробел,
+    одинарные пробелы, удаление токенов FC/WK/ЖК (как отдельных слов),
+    склейка без разделителя. Воспроизводит home_norm/away_norm из
+    match_id расписания: "Орландо"->orlando, "Оклахома"->oklakhoma,
+    "Филадельфия"->filadelfiya, "LA Clippers"->laclippers,
+    "Манчестер Юнайтед FC"->manchesteryunaited.
     """
     t = (name or "").lower().replace("\u0451", "\u0435")
+    # Сначала транслит: кириллица -> латиница (латиница остаётся как есть).
+    t = "".join(_TRANSLIT.get(ch, ch) for ch in t)
+    # Потом чистка пунктуации и пробелов (теперь в строке только латиница).
     t = _NON_ALNUM_RE.sub(" ", t)
     t = _WS_RE.sub(" ", t).strip()
     if not t:
@@ -96,7 +105,7 @@ def norm_team(name: str) -> str:
     for tok in t.split(" "):
         if tok in _DROP_TOKENS:
             continue
-        parts.append(_translit_token(tok))
+        parts.append(tok)
     return "".join(parts)
 
 
