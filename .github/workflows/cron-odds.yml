@@ -19,6 +19,8 @@ jobs:
         run: python results_load.py
       - name: Load NBA results
         run: python results_nba_load.py
+      - name: Build ARMED universe
+        run: python armed_prepare.py
       - name: Run odds collector
         env:
           ENABLE_KALSHI: "1"
