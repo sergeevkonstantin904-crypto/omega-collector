@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # A1: NBA results loader from data/raw snapshots (dated files, mixed sources).
+# Unwraps espn records of shape {"source": ..., "body": "<json string>"}.
 # Writes final scores (state == post) into data/results_nba.jsonl.
 # Idempotent: re-runs write nothing new.
 # Self-diagnosing: prints samples when nothing parses.
@@ -52,11 +53,27 @@ def slugify(name):
 
 
 def get_source(obj):
+    if not isinstance(obj, dict):
+        return ""
     for key in ("source", "src", "provider", "book"):
-        v = obj.get(key) if isinstance(obj, dict) else None
+        v = obj.get(key)
         if isinstance(v, str):
             return v.lower()
+        if isinstance(v, dict):
+            name = v.get("name") or v.get("id") or ""
+            if isinstance(name, str) and name:
+                return name.lower()
     return ""
+
+
+def unwrap(obj):
+    """If the record wraps JSON in a 'body' string, parse it out."""
+    if isinstance(obj, dict) and isinstance(obj.get("body"), str):
+        try:
+            return json.loads(obj["body"])
+        except json.JSONDecodeError:
+            return None
+    return obj
 
 
 def iter_events(obj):
@@ -67,12 +84,18 @@ def iter_events(obj):
                 yield from iter_events(e)
         elif "competitions" in obj and "status" in obj:
             yield obj
+        for key in ("leagues", "league", "sports"):
+            v = obj.get(key)
+            if v is not None:
+                yield from iter_events(v)
     elif isinstance(obj, list):
         for e in obj:
             yield from iter_events(e)
 
 
 def extract_result(e):
+    if not isinstance(e, dict):
+        return None
     comps = e.get("competitions") or []
     if not comps:
         return None
@@ -120,6 +143,7 @@ def main():
     post_events = 0
     seen_sources = {}
     debug_shown = 0
+    matched_records = 0
     new_records = []
     for path in files:
         try:
@@ -140,8 +164,14 @@ def main():
                         seen_sources[src] = seen_sources.get(src, 0) + 1
                     if src and src != "espn":
                         continue
+                    inner = unwrap(obj)
+                    if inner is None:
+                        if debug_shown < 3:
+                            print(f"NBA-DEBUG: body not parseable in {path}")
+                            debug_shown += 1
+                        continue
                     matched = False
-                    for e in iter_events(obj):
+                    for e in iter_events(inner):
                         matched = True
                         r = extract_result(e)
                         if r is None:
@@ -173,7 +203,9 @@ def main():
                         })
                         existing.add(match_id)
                         written += 1
-                    if not matched and not src and debug_shown < 5:
+                    if matched:
+                        matched_records += 1
+                    elif not src and debug_shown < 5:
                         print(f"NBA-DEBUG: unrecognized record shape in {path}: {line[:200]!r}")
                         debug_shown += 1
         except OSError as exc:
@@ -182,8 +214,8 @@ def main():
         with open(OUT, "a", encoding="utf-8") as f:
             for r in new_records:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    print(f"RESULTS-NBA: post_events={post_events} total={total} "
-          f"written={written} skipped={skipped}")
+    print(f"RESULTS-NBA: matched={matched_records} post_events={post_events} "
+          f"total={total} written={written} skipped={skipped}")
     if seen_sources:
         print("NBA-SOURCES: " + ", ".join(
             f"{k}={v}" for k, v in sorted(seen_sources.items())))
