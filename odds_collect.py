@@ -81,6 +81,36 @@ K3.5 4B-step1 (ТЗ 0.5/0.6, разведка структуры рынков; �
      keys={sorted(market.keys())[:15]}"
     "POLY-PRICE {slug/question!r}: {поля с price/outcome/clob}"
 
+K3.5 4B-step2 (разведка правильных эндпоинтов, одна итерация):
+  По выводам step1: (а) все 30 рынков series KXNBA — фьючерсы на
+  чемпиона-2027 (KXNBA-27-WAS), матча там нет; (б) Polymarket без тега
+  отдаёт случайные рынки. Разведка точечная, ОДИН РАЗ ЗА ПРОГОН (не за
+  дату), per-date KALSHI-SAMPLE/POLY-SAMPLE убраны:
+    1) KALSHI: перед текущим запросом — fetch
+       /trade-api/v2/events?limit=50 (без series-фильтра), печать
+       "KALSHI-EVENTS: t1, t2, ..." (не более 30 тикеров). Если среди
+       event_ticker есть начинающийся не с KXNBA- (серия игр) — fetch
+       /trade-api/v2/markets?event_ticker=<первый>&status=open&limit=20
+       и напечатать 2 первых объекта: ticker, title, yes_bid_dollars,
+       yes_ask_dollars ("KALSHI-GAME-SAMPLE ..."). Старый запрос
+       markets?series_ticker=KXNBA оставлен (он даёт sources_ok;
+       mapping фьючерсов на матчи не делаем — другой рынок).
+    2) POLYMARKET: fetch /events?closed=false&limit=50, напечатать
+       первые 3 объекта (title, slug, tagSlug/tags) —
+       "POLY-EVENTS-SAMPLE ...". Параллельно в markets?closed=false
+       limit увеличен до 500 (если API отрежет — печать "POLY: got N")
+       и ЛОКАЛЬНО отфильтрованы рынки, чей slug содержит 'nba' или
+       пары имён команд расписания (через ALIAS_EN_RU: 'boston-celtics',
+       'denver-nuggets', ...); для совпавших — "POLY-NBA-HIT: slug=...,
+       question=..., outcomePrices=..." (до 5 за прогон). Если ничего —
+       "POLY-NBA: none-found-in-N" в SUMMARY-строке (тоже результат).
+  step2-fix: _poly_nba_probe защищён ОДНИМ флагом printed_flags["poly_nba"]
+  на ВЕСЬ остаток функции (POLY: got N, POLY-NBA-HIT, POLY-NBA:
+  none-found-in-N), не только POLY-EVENTS-SAMPLE — иначе диагностика
+  выполнялась на каждую дату (5 раз за прогон). Kalshi-часть защищена
+  правильно, не тронута.
+  raw-троттлинг, sources_ok, heartbeat, odds_log не тронуты.
+
 TODO(следующий мажорный фикс, НЕ делать сейчас):
   - heartbeat.jsonl растёт на ~288 строк/день без ротации — добавить
     месячную ротацию в gzip (heartbeat-YYYY-MM.jsonl.gz).
@@ -123,10 +153,17 @@ SCHEDULE_PATH = os.path.join(DATA_DIR, "schedule.jsonl")
 RAW_DIR = os.path.join(DATA_DIR, "raw")
 RAW_TRACKER_PATH = os.path.join(DATA_DIR, "raw_tracker.json")
 
+KALSHI_BASE = "https://api.elections.kalshi.com/trade-api/v2"
+KALSHI_URL = KALSHI_BASE + "/markets?series_ticker=KXNBA&status=open&limit=200"
+KALSHI_EVENTS_URL = KALSHI_BASE + "/events?limit=50"
+KALSHI_GAME_MARKETS_URL = (KALSHI_BASE +
+                           "/markets?event_ticker={et}&status=open&limit=20")
+POLYMARKET_BASE = "https://gamma-api.polymarket.com"
+POLYMARKET_URL = POLYMARKET_BASE + "/markets?closed=false&limit=500"
+POLY_EVENTS_URL = POLYMARKET_BASE + "/events?closed=false&limit=50"
+
 ESPN_URL_TEMPLATE = ("https://site.api.espn.com/apis/site/v2/sports/"
                      "basketball/nba/scoreboard?dates={date}")
-KALSHI_URL = "https://api.elections.kalshi.com/trade-api/v2/markets"
-POLYMARKET_URL = "https://gamma-api.polymarket.com/markets"
 
 HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -142,9 +179,6 @@ ENABLE_POLYMARKET = os.environ.get("ENABLE_POLYMARKET", "1") not in ("0", "false
 RAW_THROTTLE_SECONDS = 3600  # 1 раз в час на (source, date)
 
 # ESPN displayName -> краткое русское имя как в schedule.jsonl.
-# Стартовый словарь (сверен по транслитам match_id); значения, которых
-# нет в расписании, дадут UNLINKED в логе — тогда правим алиас, а не
-# таблицу транслита core/odds.py.
 ALIAS_EN_RU = {
     "Washington Wizards": "Вашингтон",
     "Toronto Raptors": "Торонто",
@@ -177,6 +211,20 @@ ALIAS_EN_RU = {
     "Sacramento Kings": "Сакраменто",
     "LA Clippers": "Клипперс",
 }
+
+# Локальные маркеры NBA для Polymarket (slug): 'nba' + пары имён команд.
+_POLY_NBA_TEAM_MARKERS = [
+    "boston-celtics", "denver-nuggets", "los-angeles-lakers",
+    "la-clippers", "golden-state-warriors", "oklahoma-city-thunder",
+    "new-york-knicks", "miami-heat", "chicago-bulls", "dallas-mavericks",
+    "phoenix-suns", "milwaukee-bucks", "minnesota-timberwolves",
+    "indiana-pacers", "cleveland-cavaliers", "orlando-magic",
+    "charlotte-hornets", "toronto-raptors", "atlanta-hawks",
+    "detroit-pistons", "portland-trail-blazers", "brooklyn-nets",
+    "san-antonio-spurs", "utah-jazz", "philadelphia-76ers",
+    "houston-rockets", "memphis-grizzlies", "new-orleans-pelicans",
+    "sacramento-kings", "washington-wizards",
+]
 
 
 def utcnow() -> str:
@@ -231,7 +279,6 @@ def _fetch(url: str):
 
 
 def _schedule_dates() -> List[str]:
-    """Уникальные даты kickoff из schedule.jsonl -> ['YYYY-MM-DD', ...]."""
     rows = schema.load(SCHEDULE_PATH) if os.path.exists(SCHEDULE_PATH) else []
     dates = set()
     for r in rows:
@@ -270,8 +317,7 @@ def _save_raw_tracker(tracker: Dict[str, str]) -> None:
 
 
 def _raw_allowed(tracker: Dict[str, str], source: str, date: str,
-                 ts: str, now_epoch: float) -> bool:
-    """True, если с последней записи (source,date) прошло >= throttle."""
+                 now_epoch: float) -> bool:
     key = "{0}|{1}".format(source, date)
     last = tracker.get(key)
     if not last:
@@ -282,18 +328,12 @@ def _raw_allowed(tracker: Dict[str, str], source: str, date: str,
         return True
     if last_dt.tzinfo is None:
         last_dt = last_dt.replace(tzinfo=timezone.utc)
-    age = now_epoch - last_dt.timestamp()
-    return age >= RAW_THROTTLE_SECONDS
+    return (now_epoch - last_dt.timestamp()) >= RAW_THROTTLE_SECONDS
 
 
 def _write_raw(ts: str, source: str, url: str, status, body, day: str,
                tracker: Dict[str, str], now_epoch: float) -> None:
-    """Пишет raw-строку в gzip дня, если троттлинг разрешает.
-
-    При пропуске — печать "RAW-SKIP {source} {date}" и без записи.
-    После успешной записи обновляет tracker["{source}|{day}"] = ts.
-    """
-    if not _raw_allowed(tracker, source, day, ts, now_epoch):
+    if not _raw_allowed(tracker, source, day, now_epoch):
         print("RAW-SKIP {0} {1}".format(source, day))
         return
     path = os.path.join(RAW_DIR, day + ".jsonl.gz")
@@ -302,11 +342,6 @@ def _write_raw(ts: str, source: str, url: str, status, body, day: str,
 
 
 def _ru_alias(espn_name: str) -> str:
-    """ESPN displayName -> русское краткое имя (как в расписании).
-
-    Точное совпадение по словарю; иначе — исходное имя (UNLINKED покажет
-    расхождение). Сравнение имён при поиске матча — по norm_team().
-    """
     return ALIAS_EN_RU.get(espn_name, espn_name)
 
 
@@ -320,12 +355,6 @@ def _norm_sched_name(name: str) -> str:
 
 def _find_schedule_match(sched_rows: List[Dict], home_espn: str,
                          away_espn: str) -> Optional[Dict]:
-    """Ищет строку расписания по нормализованным home/away БЕЗ учёта даты.
-
-    Возвращает строку расписания или None. Сначала точное совпадение
-    (home, away); затем — по совпадению обоих имён в любом порядке
-    (home/away не путаем: ESPN homeAway задаёт сторону).
-    """
     nh = _norm_espn_name(home_espn)
     na = _norm_espn_name(away_espn)
     if not nh or not na:
@@ -334,7 +363,6 @@ def _find_schedule_match(sched_rows: List[Dict], home_espn: str,
         if (_norm_sched_name(r.get("home")) == nh and
                 _norm_sched_name(r.get("away")) == na):
             return r
-    # сторона могла не совпасть (ESPN homeAway) — ищем по паре без порядка
     for r in sched_rows:
         rh = _norm_sched_name(r.get("home"))
         ra = _norm_sched_name(r.get("away"))
@@ -344,12 +372,6 @@ def _find_schedule_match(sched_rows: List[Dict], home_espn: str,
 
 
 def _ml_side(side_obj) -> tuple:
-    """(val, status) из стороны moneyline: close -> open -> None.
-
-    close не пусто/OFF -> (close_odds, "open");
-    иначе open не пусто/OFF -> (open_odds, "suspended");
-    иначе (None, None). open НИКОГДА не возвращается как "open".
-    """
     if not isinstance(side_obj, dict):
         return None, None
     close_odds = (side_obj.get("close") or {}).get("odds")
@@ -363,17 +385,9 @@ def _ml_side(side_obj) -> tuple:
 
 def _parse_moneyline_field(o: Dict, home_espn: str,
                            away_espn: str) -> tuple:
-    """Пытается вытащить moneyline из o['moneyline'].
-
-    Новый формат (fix3b): {"home": {"close": {"odds": "..."},
-    "open": {"odds": "..."}}, "away": {...}}. Возвращает
-    (home_ml, away_ml, status, diag_str). Fallback: dict со строковыми
-    home/away и строка "BOS -150". Если ничего — (None, None, None, diag).
-    """
     ml = o.get("moneyline")
     diag = _ml_diag(o, ml)
     if isinstance(ml, dict):
-        # новый формат: home/away — объекты с close/open
         if isinstance(ml.get("home"), dict) or isinstance(ml.get("away"), dict):
             h, sh = _ml_side(ml.get("home"))
             a, sa = _ml_side(ml.get("away"))
@@ -381,19 +395,17 @@ def _parse_moneyline_field(o: Dict, home_espn: str,
                 if sh == sa:
                     status = sh
                 else:
-                    status = "suspended"  # осторожнее; расхождение — в лог
+                    status = "suspended"
                     print("ESPN moneyline status mismatch: home={0} "
                           "away={1} -> suspended".format(sh, sa))
                 return h, a, status, diag
             return None, None, None, diag
-        # старый формат: {"home": "-160", "away": "+140"}
         h = ml.get("home")
         a = ml.get("away")
         if h is not None and a is not None:
             return h, a, "open", diag
         return None, None, None, diag
     if isinstance(ml, str) and ml.strip():
-        # строка "BOS -150" / "BOS -150, LAL +130"
         parts = [p.strip() for p in ml.split(",") if p.strip()]
         found = {}
         for p in parts:
@@ -418,12 +430,6 @@ def _parse_moneyline_field(o: Dict, home_espn: str,
 
 
 def _ml_diag(o: Dict, ml) -> str:
-    """Короткая диагностика moneyline: close=(h,a) open=(h,a) details.
-
-    fix3c: только значения, без ссылок DraftKings/tracking и без ключей
-    homeTeamOdds. Формат:
-      close=(h,a) open=(h,a) details={details}
-    """
     def _one(side_obj):
         if isinstance(side_obj, dict):
             c = (side_obj.get("close") or {}).get("odds")
@@ -443,12 +449,6 @@ def _ml_diag(o: Dict, ml) -> str:
 
 def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
                        ts: str, stats: Dict, seen_ids: set) -> Dict:
-    """Из ESPN scoreboard JSON -> строки odds_log (moneyline -> decimal).
-
-    События дедуплицируются по event id ДО разбора (окно D/D-1 может
-    вернуть одно событие дважды; в статистику оно попадает один раз).
-    Возвращает per-date диагностику {'events','with_odds','absent'}.
-    """
     diag = {"events": 0, "with_odds": 0, "absent": 0}
     try:
         data = json.loads(body)
@@ -492,12 +492,9 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
         kickoff = comp.get("date") or ev.get("date") or ""
         srow = _find_schedule_match(sched_rows, home_espn, away_espn)
         if srow is not None:
-            # match_key от строки расписания — согласован с match_id
             mk = odds_mod.match_key_from_schedule_row(srow)
             print("MATCHKEY {0} <-> {1}".format(mk, srow.get("match_id")))
         else:
-            # не нашли — считаем от ESPN-имён (не блокируем запись);
-            # fix4: в UNLINKED печатаем вычисленные нормы для правки алиасов
             mk = odds_mod.match_key("NBA", kickoff,
                                     _ru_alias(home_espn),
                                     _ru_alias(away_espn))
@@ -518,11 +515,9 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
         away_ml = away_odds_obj.get("moneyLine")
         status = "open"
         if home_ml is None or away_ml is None:
-            # диагностика moneyline (п.3, fix3c) — коротко
             diag_str = _ml_diag(o, o.get("moneyline"))
             print("ESPN {0} {1} vs {2}: ml_diag {3}".format(
                 date, home_espn, away_espn, diag_str))
-            # fix3b: новый парсер структуры close/open (+ fallback)
             hm, am, st, _ = _parse_moneyline_field(o, home_espn, away_espn)
             if hm is None or am is None:
                 diag["absent"] += 1
@@ -559,7 +554,6 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
             }
             odds_mod.append_odds(ODDS_PATH, row)
             stats["odds_rows"] += 1
-        # sources_ok по событиям НЕ инкрементится (fix4): считается в run_once
     print("ESPN {0}: events={1}, with_odds={2}, absent={3}".format(
         date, diag["events"], diag["with_odds"], diag["absent"]))
     return diag
@@ -567,99 +561,114 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
 
 def _find_match_id(sched_rows: List[Dict], home: str, away: str,
                    kickoff: str) -> Optional[str]:
-    """Совместимость: поиск match_id по ESPN-именам (алиас -> расписание)."""
     srow = _find_schedule_match(sched_rows, home, away)
     return srow.get("match_id") if srow else None
 
 
-# ---- разведка структуры рынков (K3.5 4B-step1, ТЗ 0.5/0.6) ----
+# ---- step2: точечная разведка эндпоинтов (один раз за прогон) ----
 
-_KALSHI_PRICE_HINTS = ("price", "bid", "ask", "result")
-_POLY_PRICE_HINTS = ("price", "outcome", "clob")
+def _kalshi_events_probe(printed_flags: Dict) -> Optional[str]:
+    """KALSHI-EVENTS: список event_ticker (/events?limit=50), один раз.
 
-
-def _price_fields(market: Dict, hints) -> Dict:
-    """Поля объекта рынка, чьи ключи содержат подсказки цены/исхода."""
-    out = {}
-    for k, v in market.items():
-        kl = k.lower()
-        if any(h in kl for h in hints):
-            out[k] = v
-    return out
-
-
-def _kalshi_recon(markets: List[Dict], date: str,
-                  printed_struct_dates: set, printed_full: List[bool]) -> None:
-    """KALSHI-SAMPLE (не более 3 на дату, скип по структуре) + PRICE +
-    один полный объект первого рынка первого ненулевого ответа за цикл.
-    Разведка: в odds_log ничего не пишется.
+    Если есть тикер серии игр (не KXNBA-*) — fetch markets по нему и
+    печать 2 первых объектов (KALSHI-GAME-SAMPLE). Возвращает первый
+    найденный game-тикер или None.
     """
-    if not markets:
-        return
-    # один объект целиком — один раз за прогон
-    if not printed_full[0]:
-        printed_full[0] = True
-        first = markets[0]
-        print("KALSHI-FULL: " + json.dumps(first, ensure_ascii=False)[:2000])
-    # sample по дате: не более 3; если структура (набор ключей) уже
-    # печаталась — скип
-    shown = 0
-    for i, m in enumerate(markets[:3]):
-        keys = tuple(sorted(m.keys())[:15])
-        sig = (date, keys)
-        if sig in printed_struct_dates:
-            continue
-        printed_struct_dates.add(sig)
-        print("KALSHI-SAMPLE {0} [{1}]: ticker={2!r} title={3!r} keys={4}".format(
-            date, i, m.get("ticker"), m.get("title"), list(keys)))
-        pf = _price_fields(m, _KALSHI_PRICE_HINTS)
-        if pf:
-            print("KALSHI-PRICE {0!r}: {1}".format(
-                m.get("ticker"), json.dumps(pf, ensure_ascii=False, sort_keys=True)))
-        shown += 1
-        if shown >= 3:
+    if printed_flags.get("kalshi_events"):
+        return None
+    printed_flags["kalshi_events"] = True
+    try:
+        status, body = _fetch(KALSHI_EVENTS_URL)
+    except Exception as exc:
+        print("KALSHI-EVENTS: fetch-failed {0!r}".format(exc))
+        return None
+    try:
+        data = json.loads(body)
+    except ValueError:
+        print("KALSHI-EVENTS: bad json")
+        return None
+    events = data.get("events") or []
+    tickers = []
+    for ev in events:
+        t = ev.get("event_ticker") or ev.get("ticker") or ""
+        if t:
+            tickers.append(t)
+    print("KALSHI-EVENTS: " + ", ".join(tickers[:30]))
+    game_ticker = None
+    for t in tickers:
+        if not t.startswith("KXNBA-"):
+            game_ticker = t
             break
+    if game_ticker:
+        url = KALSHI_GAME_MARKETS_URL.format(et=game_ticker)
+        try:
+            status, body = _fetch(url)
+            data = json.loads(body)
+            markets = data.get("markets") or []
+        except Exception as exc:
+            print("KALSHI-GAME-SAMPLE: fetch-failed {0!r}".format(exc))
+            return game_ticker
+        for m in markets[:2]:
+            print("KALSHI-GAME-SAMPLE: ticker={0!r} title={1!r} "
+                  "yes_bid_dollars={2!r} yes_ask_dollars={3!r}".format(
+                      m.get("ticker"), m.get("title"),
+                      m.get("yes_bid_dollars"), m.get("yes_ask_dollars")))
+    else:
+        print("KALSHI-GAME-SAMPLE: no non-KXNBA event_ticker in first 30")
+    return game_ticker
 
 
-def _poly_recon(markets: List[Dict], date: str,
-                printed_struct_dates: set, printed_full: List[bool]) -> None:
-    """POLY-SAMPLE (не более 3 на дату, скип по структуре) + цены +
-    один полный объект первого рынка первого ненулевого ответа за цикл.
-    Разведка: в odds_log ничего не пишется.
+def _poly_nba_probe(markets: List[Dict], printed_flags: Dict,
+                    stats: Dict) -> None:
+    """POLY-EVENTS-SAMPLE (3 объекта /events) + локальный фильтр markets
+    по slug ('nba' / пары имён команд) — ВСЁ под ОДНИМ флагом
+    printed_flags["poly_nba"] (не чаще одного раза за прогон).
+
+    Печатает до 5 POLY-NBA-HIT; если ничего — "POLY-NBA: none-found-in-N".
     """
-    if not markets:
+    if printed_flags.get("poly_nba"):
         return
-    if not printed_full[0]:
-        printed_full[0] = True
-        first = markets[0]
-        print("POLY-FULL: " + json.dumps(first, ensure_ascii=False)[:2000])
-    shown = 0
-    for i, m in enumerate(markets[:3]):
-        keys = tuple(sorted(m.keys())[:15])
-        sig = (date, keys)
-        if sig in printed_struct_dates:
+    printed_flags["poly_nba"] = True
+    try:
+        status, body = _fetch(POLY_EVENTS_URL)
+        data = json.loads(body)
+        events = data if isinstance(data, list) else (data.get("events") or [])
+    except Exception as exc:
+        print("POLY-EVENTS-SAMPLE: fetch-failed {0!r}".format(exc))
+        events = []
+    for ev in events[:3]:
+        tags = ev.get("tags") or ev.get("tagSlug") or ev.get("tag_slugs")
+        print("POLY-EVENTS-SAMPLE: title={0!r} slug={1!r} tags={2!r}".format(
+            ev.get("title"), ev.get("slug"), tags))
+    # локальный фильтр markets (limit=500; если API отрезал — факт в лог)
+    n = len(markets)
+    print("POLY: got {0}".format(n))
+    hits = []
+    for m in markets:
+        slug = (m.get("slug") or "").lower()
+        if not slug:
             continue
-        printed_struct_dates.add(sig)
-        print("POLY-SAMPLE {0} [{1}]: question={2!r} slug={3!r} keys={4}".format(
-            date, i, m.get("question"), m.get("slug"), list(keys)))
-        pf = _price_fields(m, _POLY_PRICE_HINTS)
-        if pf:
-            print("POLY-PRICE {0!r}: {1}".format(
-                m.get("slug") or m.get("question"),
-                json.dumps(pf, ensure_ascii=False, sort_keys=True)))
-        shown += 1
-        if shown >= 3:
-            break
+        if "nba" in slug or any(t in slug for t in _POLY_NBA_TEAM_MARKERS):
+            hits.append(m)
+            if len(hits) >= 5:
+                break
+    if hits:
+        for m in hits:
+            print("POLY-NBA-HIT: slug={0!r} question={1!r} "
+                  "outcomePrices={2!r}".format(
+                      m.get("slug"), m.get("question"),
+                      m.get("outcomePrices")))
+    else:
+        print("POLY-NBA: none-found-in-{0}".format(n))
 
 
 def _kalshi_once(date: str, ts: str, stats: Dict, tracker: Dict[str, str],
-                 now_epoch: float, printed_struct: set,
-                 printed_full: List[bool]) -> bool:
+                 now_epoch: float, printed_flags: Dict) -> bool:
     """Возвращает True, если Kalshi успешно ответил с markets>0."""
     if not ENABLE_KALSHI:
         print("KALSHI {0}: disabled".format(date))
         return False
-    url = KALSHI_URL + "?series_ticker=KXNBA&status=open&limit=200"
+    url = KALSHI_URL
     try:
         status, body = _fetch(url)
     except Exception as exc:
@@ -680,10 +689,10 @@ def _kalshi_once(date: str, ts: str, stats: Dict, tracker: Dict[str, str],
         stats["odds_absent"] += 1
         print("KALSHI {0}: odds_absent (markets=0)".format(date))
         return False
-    # step1: разведка структуры рынков (в odds_log не пишем)
-    _kalshi_recon(markets, date, printed_struct, printed_full)
+    # step2: разведка эндпоинтов (один раз за прогон)
+    _kalshi_events_probe(printed_flags)
     # TODO(0.7 mapping): сопоставление рынков Kalshi с match_key —
-    # шаг 2, по фактам из KALSHI-SAMPLE/PRICE/FULL.
+    # шаг 2, по фактам из KALSHI-EVENTS/GAME-SAMPLE.
     stats["odds_absent"] += 1
     print("KALSHI {0}: markets={1} (mapping pending, odds_absent)".format(
         date, len(markets)))
@@ -692,13 +701,12 @@ def _kalshi_once(date: str, ts: str, stats: Dict, tracker: Dict[str, str],
 
 def _polymarket_once(date: str, ts: str, stats: Dict,
                      tracker: Dict[str, str], now_epoch: float,
-                     printed_struct: set,
-                     printed_full: List[bool]) -> bool:
+                     printed_flags: Dict) -> bool:
     """Возвращает True, если Polymarket успешно ответил с markets>0."""
     if not ENABLE_POLYMARKET:
         print("POLYMARKET {0}: disabled".format(date))
         return False
-    url = POLYMARKET_URL + "?closed=false&limit=200"
+    url = POLYMARKET_URL
     try:
         status, body = _fetch(url)
     except Exception as exc:
@@ -719,8 +727,8 @@ def _polymarket_once(date: str, ts: str, stats: Dict,
         stats["odds_absent"] += 1
         print("POLYMARKET {0}: odds_absent (markets=0)".format(date))
         return False
-    # step1: разведка структуры рынков (в odds_log не пишем)
-    _poly_recon(markets, date, printed_struct, printed_full)
+    # step2: разведка эндпоинтов (один раз за прогон, весь блок под флагом)
+    _poly_nba_probe(markets, printed_flags, stats)
     stats["odds_absent"] += 1
     print("POLYMARKET {0}: markets={1} (mapping pending, odds_absent)".format(
         date, len(markets)))
@@ -730,7 +738,6 @@ def _polymarket_once(date: str, ts: str, stats: Dict,
 def _query_date(date: str, sched_rows: List[Dict], ts: str,
                 stats: Dict, seen_ids: set, breakdown: Dict,
                 tracker: Dict[str, str], now_epoch: float) -> bool:
-    """Один опрос ESPN за дату. Возвращает True, если fetch ок."""
     url = ESPN_URL_TEMPLATE.format(date=date.replace("-", ""))
     absent_before = stats["odds_absent"]
     try:
@@ -751,7 +758,6 @@ def _query_date(date: str, sched_rows: List[Dict], ts: str,
 
 
 def _sched_norm_line(sched_rows: List[Dict]) -> str:
-    """fix4: эталон имён расписания — уникальные norm_team(home/away)."""
     norms = set()
     for r in sched_rows:
         h = _norm_sched_name(r.get("home"))
@@ -779,18 +785,12 @@ def run_once() -> Dict:
     espn_ok = False
     kalshi_ok = False
     poly_ok = False
-    # step1: флаги разведки (структура уже печаталась; полный объект — раз)
-    printed_kalshi_struct = set()
-    printed_poly_struct = set()
-    printed_kalshi_full = [False]
-    printed_poly_full = [False]
-    # fix4: эталон имён расписания — один раз в начале
+    # step2: флаги разведки — один раз за ПРОГОН (не за дату)
+    printed_flags: Dict = {}
     print(_sched_norm_line(sched_rows))
     if not dates:
         print("ODDS: no schedule dates")
     for date in dates:
-        # п.2: ESPN фильтрует по ET-дате; опрашиваем D и D-1,
-        # дедуп по event id до разбора (одно событие — один раз).
         if _query_date(date, sched_rows, ts, stats, seen_ids, breakdown,
                        tracker, now_epoch):
             espn_ok = True
@@ -799,18 +799,15 @@ def run_once() -> Dict:
                                 breakdown, tracker, now_epoch):
             espn_ok = True
         before2 = stats["odds_absent"]
-        if _kalshi_once(date, ts, stats, tracker, now_epoch,
-                        printed_kalshi_struct, printed_kalshi_full):
+        if _kalshi_once(date, ts, stats, tracker, now_epoch, printed_flags):
             kalshi_ok = True
         breakdown["kalshi"] += stats["odds_absent"] - before2
         before3 = stats["odds_absent"]
         if _polymarket_once(date, ts, stats, tracker, now_epoch,
-                            printed_poly_struct, printed_poly_full):
+                            printed_flags):
             poly_ok = True
         breakdown["polymarket"] += stats["odds_absent"] - before3
-    # fix4: sources_ok = число ИСТОЧНИКОВ (максимум 3), не событий
     stats["sources_ok"] = int(espn_ok) + int(kalshi_ok) + int(poly_ok)
-    # fix4: трекер сохраняется в конце цикла (git add data/ его подхватит)
     _save_raw_tracker(tracker)
     cycle_ms = int((time.time() - t0) * 1000)
     hb = odds_mod.heartbeat_row(
@@ -822,8 +819,6 @@ def run_once() -> Dict:
         fh.write(json.dumps(hb, ensure_ascii=False, sort_keys=True) + "\n")
     stale = odds_mod.heartbeat_stale(HEARTBEAT_PATH)
     if stale:
-        # HR-STALE — предупреждение, не падение (лимит Actions и т.п.):
-        # печать в лог + health-запись, exit 0.
         print(stale)
         age_h = _hb_age_hours(HEARTBEAT_PATH)
         _health_once(HEALTH_PATH, {"event": "heartbeat_stale",
@@ -844,7 +839,6 @@ def run_once() -> Dict:
 
 
 def _prev_date(date: str) -> Optional[str]:
-    """YYYY-MM-DD -> предыдущая дата (UTC); битая -> None."""
     try:
         dt = datetime.strptime(date, "%Y-%m-%d")
     except ValueError:
