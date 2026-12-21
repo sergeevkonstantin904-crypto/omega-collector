@@ -26,7 +26,7 @@ jobs:
         run: |
           git config user.name "omega-collector-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add data/odds_log.jsonl data/heartbeat.jsonl data/raw/ data/health_odds.jsonl 2>/dev/null || true
+          git add data/ 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "no changes to commit"
           else
