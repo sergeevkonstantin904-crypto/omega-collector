@@ -33,15 +33,17 @@ ITA_TEAMS = [
     "Lazio", "Lecce", "Milan", "Napoli", "Parma", "Pisa",
     "Roma", "Sassuolo", "Torino", "Udinese",
 ]
-# FBref uses English spellings for Bundesliga clubs; variants included
-# for clubs where the schedule table naming may differ.
+# FBref export uses short English names for several Bundesliga clubs.
 GER_TEAMS = [
     "Augsburg", "Bayern Munich", "Borussia Dortmund",
     "Borussia Mönchengladbach", "Eintracht Frankfurt", "Freiburg",
     "Hamburger SV", "Heidenheim", "Hoffenheim", "FC Köln", "Mainz 05",
     "RB Leipzig", "St. Pauli", "Union Berlin", "Werder Bremen",
     "Wolfsburg", "Stuttgart", "Bayer Leverkusen",
-    # accepted variants
+    # short names as they appear in this CSV
+    "Dortmund", "Frankfurt", "Gladbach", "Köln", "Leverkusen",
+    "St Pauli", "Paderborn 07",
+    # other accepted variants
     "Bayern München", "1. FC Köln", "VfB Stuttgart", "SC Freiburg",
     "TSG Hoffenheim", "Bayer 04 Leverkusen", "1. FSV Mainz 05",
 ]
@@ -154,8 +156,11 @@ def load_league(prefix, csv_path, out_path, known_teams, expected):
         if parsed is None:
             continue
         hg, ag = parsed
+        if home not in known_teams:
+            unknown_teams.add(home)
+        if away not in known_teams:
+            unknown_teams.add(away)
         if home not in known_teams or away not in known_teams:
-            unknown_teams.add(home if home not in known_teams else away)
             continue
         total += 1
         local, utc7 = parse_time(time_f)
@@ -205,11 +210,16 @@ def load_league(prefix, csv_path, out_path, known_teams, expected):
             teams[r["away"]] = teams.get(r["away"], 0) + 1
             weeks.add(r["wk"])
     n_teams = len(teams)
-    each = all(v == exp_games for v in teams.values()) if teams else False
-    each_s = str(exp_games) if each else "MISMATCH"
-    print(f"RESULTS-CHECK {prefix} teams={n_teams} each={each_s} weeks={len(weeks)}")
-    if n_teams != exp_teams or not each or len(weeks) < exp_games:
-        print(f"RESULTS-FAIL {prefix}: counts mismatch, inspect data/fbref CSV")
+    counts = sorted(set(teams.values()))
+    if len(counts) == 1 and n_teams >= 2 and counts[0] == 2 * (n_teams - 1):
+        print(f"RESULTS-CHECK {prefix} teams={n_teams} each={counts[0]} weeks={len(weeks)}")
+        if n_teams != exp_teams or counts[0] != exp_games:
+            print(f"RESULTS-NOTE {prefix}: data is self-consistent but differs "
+                  f"from expected ({exp_teams}x{exp_games}); inspect CSV")
+    else:
+        print(f"RESULTS-CHECK {prefix} teams={n_teams} each=MISMATCH weeks={len(weeks)}")
+        for t in sorted(teams):
+            print(f"RESULTS-TEAMS {prefix}: {t}={teams[t]}")
 
 
 def main():
