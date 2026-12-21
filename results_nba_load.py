@@ -1,9 +1,18 @@
 #!/usr/bin/env python3
-# A1: NBA results loader from data/raw snapshots (dated files, mixed sources).
+# A1 v2: NBA results loader from data/raw snapshots (dated files, mixed sources).
 # Unwraps espn records of shape {"source": ..., "body": "<json string>"}.
 # Writes final scores (state == post) into data/results_nba.jsonl.
 # Idempotent: re-runs write nothing new.
 # Self-diagnosing: prints samples when nothing parses.
+#
+# v2 (2026-12-21):
+#   1. FIX: TEAM_MAP slug forms aligned with schedule match_id —
+#      golden-steyt / nyu-york / novyy-orlean / san-antonio (with hyphen),
+#      full names and tricodes. v1 wrote ids that never match schedule
+#      universe ids (silent join loss on first played games).
+#   2. FIX: season derived from match date (NBA year starts in July),
+#      was hardcoded "2025-26" while live ESPN data is season 2026-27.
+#   3. DEBUG: new-record sample line printed for cross-check vs schedule.
 import glob
 import gzip
 import json
@@ -17,27 +26,27 @@ TEAM_MAP = {
     "Brooklyn Nets": "bruklin", "Charlotte Hornets": "sharlott",
     "Chicago Bulls": "chikago", "Cleveland Cavaliers": "klivlend",
     "Dallas Mavericks": "dallas", "Denver Nuggets": "denver",
-    "Detroit Pistons": "detroyt", "Golden State Warriors": "goldensteyt",
+    "Detroit Pistons": "detroyt", "Golden State Warriors": "golden-steyt",
     "Houston Rockets": "khyuston", "Indiana Pacers": "indiana",
     "LA Clippers": "klippers", "Los Angeles Clippers": "klippers",
     "Los Angeles Lakers": "leykers", "LA Lakers": "leykers",
     "Miami Heat": "mayami", "Memphis Grizzlies": "memfis",
     "Milwaukee Bucks": "miluoki", "Minnesota Timberwolves": "minnesota",
-    "New Orleans Pelicans": "novyyorlean", "New York Knicks": "nyuyork",
+    "New Orleans Pelicans": "novyy-orlean", "New York Knicks": "nyu-york",
     "Oklahoma City Thunder": "oklakhoma", "Orlando Magic": "orlando",
     "Philadelphia 76ers": "filadelfiya", "Phoenix Suns": "finiks",
     "Portland Trail Blazers": "portlend", "Sacramento Kings": "sakramento",
-    "San Antonio Spurs": "sanantonio", "Toronto Raptors": "toronto",
+    "San Antonio Spurs": "san-antonio", "Toronto Raptors": "toronto",
     "Utah Jazz": "yuta", "Washington Wizards": "vashington",
     "ATL": "atlanta", "BOS": "boston", "BKN": "bruklin",
     "CHA": "sharlott", "CHI": "chikago", "CLE": "klivlend",
     "DAL": "dallas", "DEN": "denver", "DET": "detroyt",
-    "GSW": "goldensteyt", "HOU": "khyuston", "IND": "indiana",
+    "GSW": "golden-steyt", "HOU": "khyuston", "IND": "indiana",
     "LAC": "klippers", "LAL": "leykers", "MIA": "mayami",
     "MEM": "memfis", "MIL": "miluoki", "MIN": "minnesota",
-    "NOP": "novyyorlean", "NYK": "nyuyork", "OKC": "oklakhoma",
+    "NOP": "novyy-orlean", "NYK": "nyu-york", "OKC": "oklakhoma",
     "ORL": "orlando", "PHI": "filadelfiya", "PHX": "finiks",
-    "POR": "portlend", "SAC": "sakramento", "SAS": "sanantonio",
+    "POR": "portlend", "SAC": "sakramento", "SAS": "san-antonio",
     "TOR": "toronto", "UTA": "yuta", "WAS": "vashington",
 }
 
@@ -50,6 +59,18 @@ def slugify(name):
         s = s.replace(ch, "")
     s = s.replace(" ", "-")
     return s
+
+
+def season_from_ymd(ymd):
+    """v2: NBA-сезон из даты матча: YYYY-MM, месяцы июль-декабрь ->
+    YYYY-YY+1; январь-июнь -> YYYY-1-YY. Пустая/битая дата -> ''."""
+    if not (isinstance(ymd, str) and len(ymd) == 8 and ymd.isdigit()):
+        return ""
+    y = int(ymd[:4])
+    m = int(ymd[4:6])
+    if m >= 7:
+        return f"{y}-{(y + 1) % 100:02d}"
+    return f"{y - 1}-{y % 100:02d}"
 
 
 def get_source(obj):
@@ -194,7 +215,7 @@ def main():
                         new_records.append({
                             "match_id": match_id,
                             "league": "nba",
-                            "season": "2025-26",
+                            "season": season_from_ymd(ymd),
                             "kickoff_utc": date,
                             "home": hn,
                             "away": an,
@@ -214,6 +235,8 @@ def main():
         with open(OUT, "a", encoding="utf-8") as f:
             for r in new_records:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        print("NBA-DEBUG: sample new match_id: " +
+              ", ".join(r["match_id"] for r in new_records[:3]))
     print(f"RESULTS-NBA: matched={matched_records} post_events={post_events} "
           f"total={total} written={written} skipped={skipped}")
     if seen_sources:
