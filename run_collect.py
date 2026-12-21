@@ -49,7 +49,7 @@ SCHEDULE_HEADERS = {
     "Accept": "application/json,*/*;q=0.8",
     "Connection": "close",
 }
-SCHEDULE_DAYS_AHEAD = 4  # сегодня..+4 — окно match_links 72ч с запасом
+SCHEDULE_DAYS_AHEAD = 7  # сегодня..+7 — закрыть KALSHI-SKIP/UNLINKED по краям окна
 FIXTURE_DIR = os.path.join(BASE, "fixtures")
 
 FIXTURE_SOURCE = {
