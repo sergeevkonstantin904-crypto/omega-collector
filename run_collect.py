@@ -83,20 +83,53 @@ def utcnow() -> str:
 
 
 def _health_once(path: str, entry: Dict) -> None:
+    """K3.5-fix5b: повтор той же тройки (event, parser, detail) -> count += 1.
+
+    При совпадении тройки новая строка не добавляется: инкрементируется
+    поле count в существующей строке (если поля нет — считаем, что было 1),
+    файл перезаписывается целиком через tmp + os.replace (atomic replace:
+    краш между чтением и записью не теряет строки). Порядок остальных строк
+    сохраняется; нераспарсенные строки сохраняются как есть. Первая
+    регистрация отказа по новой тройке — append с count = 1.
+    """
     key = (entry.get("event"), entry.get("parser"), entry.get("detail"))
+    lines = []  # список (raw_or_None, parsed_or_None)
+    found = False
     try:
         with open(path, encoding="utf-8") as fh:
             for line in fh:
-                try:
-                    old = json.loads(line)
-                except Exception:
+                s = line.rstrip("\n")
+                if not s.strip():
                     continue
-                if (old.get("event"), old.get("parser"),
-                        old.get("detail")) == key:
-                    return
+                try:
+                    obj = json.loads(s)
+                except Exception:
+                    lines.append((s, None))
+                    continue
+                if not found and (obj.get("event"), obj.get("parser"),
+                                  obj.get("detail")) == key:
+                    obj["count"] = int(obj.get("count", 1)) + 1
+                    found = True
+                lines.append((None, obj))
     except FileNotFoundError:
-        pass
-    health_mod.append(path, entry)
+        lines = []
+
+    if found:
+        tmp_path = path + ".tmp." + str(os.getpid())
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            for raw, obj in lines:
+                if obj is not None:
+                    fh.write(json.dumps(obj, ensure_ascii=False,
+                                        sort_keys=True) + "\n")
+                else:
+                    fh.write(raw + "\n")
+        os.replace(tmp_path, path)
+        return
+
+    e = dict(entry)
+    e["count"] = 1
+    health_mod.append(path, e)
 
 
 def _absorb(rec: Dict, stats: Dict) -> None:
