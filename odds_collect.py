@@ -168,14 +168,26 @@ K3.5 A1-fix (персистентность связок):
   добавлены: ESPN-ветка при линковке к строке расписания и
   KALSHI-MAP при привязке тикера. Файл подхватывается git add data/.
 
+Z2-patch (2026-12-21):
+  1) data/tipoffs.jsonl: save_tipoff(match_key, kickoff) в ESPN-ветке
+     _extract_espn_odds — время старта матча для клоузинга Z2
+     (closing_line.py v2 читает этот файл). Дедуп по match_key.
+  2) Латентность источников: _note_fetch замеряет время каждого fetch
+     (espn/kalshi/polymarket); итог за цикл — в heartbeat как
+     hb["source_metrics"] {latency_ms, status ok/degraded/down,
+     calls, fails} + строки SRC-METRIC в логе; status=down ->
+     запись в health_odds.jsonl.
+
 Пишет:
   data/odds_log.jsonl        (SHA-цепочка, resolution_seconds=300)
   data/heartbeat.jsonl       (append, без цепочки; ротация >5000 строк
-                              в heartbeat-YYYY-MM.jsonl.gz)
+                              в heartbeat-YYYY-MM.jsonl.gz; Z2-patch:
+                              + source_metrics)
   data/raw/YYYY-MM-DD.jsonl.gz (multi-member gzip append, сырые ответы;
                               троттлинг 1 раз в час на (source,date))
   data/raw_tracker.json      (last_ts по {source}|{date}; чистка >7 дней)
   data/match_links.jsonl     (A1: match_key -> match_id)
+  data/tipoffs.jsonl         (Z2-patch: match_key -> время старта ESPN)
   data/health_odds.jsonl     (журнал odds-контура, НЕ data/health.jsonl —
                               отдельный, чтобы не было гонки с collect)
 Окно дат — по data/schedule.jsonl (уникальные даты kickoff).
@@ -208,6 +220,7 @@ SCHEDULE_PATH = os.path.join(DATA_DIR, "schedule.jsonl")
 RAW_DIR = os.path.join(DATA_DIR, "raw")
 RAW_TRACKER_PATH = os.path.join(DATA_DIR, "raw_tracker.json")
 MATCH_LINKS_PATH = os.path.join(DATA_DIR, "match_links.jsonl")
+TIPOFFS_PATH = os.path.join(DATA_DIR, "tipoffs.jsonl")  # Z2-patch
 
 KALSHI_BASE = "https://api.elections.kalshi.com/trade-api/v2"
 KALSHI_URL = KALSHI_BASE + "/markets?series_ticker=KXNBA&status=open&limit=200"
@@ -333,6 +346,24 @@ if os.path.exists(MATCH_LINKS_PATH):
     except OSError:
         pass
 
+# Z2-patch: дедуп-набор match_key из существующего tipoffs.jsonl.
+_TIPOFFS_SEEN: set = set()
+if os.path.exists(TIPOFFS_PATH):
+    try:
+        with open(TIPOFFS_PATH, encoding="utf-8") as _fh:
+            for _line in _fh:
+                _s = _line.strip()
+                if not _s:
+                    continue
+                try:
+                    _v = json.loads(_s).get("match_key")
+                except ValueError:
+                    continue
+                if _v:
+                    _TIPOFFS_SEEN.add(_v)
+    except OSError:
+        pass
+
 
 def save_link(match_key: str, match_id: str) -> None:
     """K3.5 A1-fix: пишет связку {match_key, match_id} в
@@ -349,6 +380,26 @@ def save_link(match_key: str, match_id: str) -> None:
                                  "match_id": match_id},
                                 ensure_ascii=False) + "\n")
         _LINKS_SEEN.add(match_key)
+    except OSError:
+        pass
+
+
+def save_tipoff(match_key: str, kickoff_raw: str) -> None:
+    """Z2-patch: пишет {match_key, tipoff} в data/tipoffs.jsonl.
+    kickoff_raw — строка ESPN (ISO с Z), closing_line.py парсит её как есть.
+    Дедуп по match_key: первое записанное значение канонично (перенос
+    матча не обновит время — осознанное упрощение)."""
+    if not match_key or not kickoff_raw:
+        return
+    if match_key in _TIPOFFS_SEEN:
+        return
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(TIPOFFS_PATH, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"match_key": match_key,
+                                 "tipoff": kickoff_raw},
+                                ensure_ascii=False) + "\n")
+        _TIPOFFS_SEEN.add(match_key)
     except OSError:
         pass
 
@@ -402,6 +453,19 @@ def _fetch(url: str):
     req = urllib.request.Request(url, headers=HEADERS)
     with urllib.request.urlopen(req, timeout=30) as resp:
         return resp.status, resp.read().decode("utf-8", errors="replace")
+
+
+# Z2-patch: латентность источников (mean по циклу + статус в heartbeat).
+_SOURCE_METRICS: Dict[str, Dict[str, float]] = {}
+
+
+def _note_fetch(source: str, started: float, failed: bool = False) -> None:
+    _m = _SOURCE_METRICS.setdefault(
+        source, {"n": 0.0, "sum_ms": 0.0, "fail": 0.0})
+    _m["n"] += 1
+    _m["sum_ms"] += (time.time() - started) * 1000.0
+    if failed:
+        _m["fail"] += 1
 
 
 def _schedule_dates() -> List[str]:
@@ -680,6 +744,7 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
             print("ESPN {0} {1} vs {2}: UNLINKED (norm: {3} vs {4})".format(
                 date, home_espn, away_espn,
                 _norm_espn_name(home_espn), _norm_espn_name(away_espn)))
+        save_tipoff(mk, kickoff)  # Z2-patch: время старта для клоузинга
         odds_list = comp.get("odds") or []
         if not odds_list:
             diag["absent"] += 1
@@ -1022,9 +1087,11 @@ def _kalshi_once(date: str, ts: str, stats: Dict, tracker: Dict[str, str],
         print("KALSHI {0}: disabled".format(date))
         return False
     url = KALSHI_URL
+    _t0 = time.time()  # Z2-patch
     try:
         status, body = _fetch(url)
     except Exception as exc:
+        _note_fetch("kalshi", _t0, failed=True)  # Z2-patch
         stats["odds_absent"] += 1
         _health_once(HEALTH_PATH, {"event": "source_unavailable",
                                    "parser": "odds_kalshi",
@@ -1032,6 +1099,7 @@ def _kalshi_once(date: str, ts: str, stats: Dict, tracker: Dict[str, str],
                                        date, exc)[:300]})
         print("KALSHI {0}: fetch-failed {1!r}".format(date, exc))
         return False
+    _note_fetch("kalshi", _t0)  # Z2-patch
     _write_raw(ts, "kalshi", url, status, body, date, tracker, now_epoch)
     try:
         data = json.loads(body)
@@ -1058,9 +1126,11 @@ def _polymarket_once(date: str, ts: str, stats: Dict,
         print("POLYMARKET {0}: disabled".format(date))
         return False
     url = POLYMARKET_URL
+    _t0 = time.time()  # Z2-patch
     try:
         status, body = _fetch(url)
     except Exception as exc:
+        _note_fetch("polymarket", _t0, failed=True)  # Z2-patch
         stats["odds_absent"] += 1
         _health_once(HEALTH_PATH, {"event": "source_unavailable",
                                    "parser": "odds_polymarket",
@@ -1068,6 +1138,7 @@ def _polymarket_once(date: str, ts: str, stats: Dict,
                                        date, exc)[:300]})
         print("POLYMARKET {0}: fetch-failed {1!r}".format(date, exc))
         return False
+    _note_fetch("polymarket", _t0)  # Z2-patch
     _write_raw(ts, "polymarket", url, status, body, date, tracker, now_epoch)
     try:
         data = json.loads(body)
@@ -1090,9 +1161,11 @@ def _query_date(date: str, sched_rows: List[Dict], ts: str,
                 tracker: Dict[str, str], now_epoch: float) -> bool:
     url = ESPN_URL_TEMPLATE.format(date=date.replace("-", ""))
     absent_before = stats["odds_absent"]
+    _t0 = time.time()  # Z2-patch
     try:
         status, body = _fetch(url)
     except Exception as exc:
+        _note_fetch("espn", _t0, failed=True)  # Z2-patch
         stats["odds_absent"] += 1
         breakdown["espn"] += 1
         _health_once(HEALTH_PATH, {"event": "source_unavailable",
@@ -1101,6 +1174,7 @@ def _query_date(date: str, sched_rows: List[Dict], ts: str,
                                        date, exc)[:300]})
         print("ESPN {0}: odds_absent (fetch-failed {1!r})".format(date, exc))
         return False
+    _note_fetch("espn", _t0)  # Z2-patch
     _write_raw(ts, "espn", url, status, body, date, tracker, now_epoch)
     _extract_espn_odds(body, date, sched_rows, ts, stats, seen_ids)
     breakdown["espn"] += stats["odds_absent"] - absent_before
@@ -1237,6 +1311,32 @@ def run_once() -> Dict:
         tick=tick, ts=ts, matches_observed=matches_observed,
         sources_ok=stats["sources_ok"], sources_total=stats["sources_total"],
         clock_sanity_violations=0, cycle_duration_ms=cycle_ms)
+    # Z2-patch: латентность/статус источников -> heartbeat
+    src_hb = {}
+    for _src in ("espn", "kalshi", "polymarket"):
+        _m = _SOURCE_METRICS.get(_src)
+        if not _m or not _m["n"]:
+            continue
+        _mean_ms = _m["sum_ms"] / _m["n"]
+        if _m["fail"] == 0:
+            _st = "ok"
+        elif _m["fail"] >= _m["n"]:
+            _st = "down"
+        else:
+            _st = "degraded"
+        src_hb[_src] = {"latency_ms": int(round(_mean_ms)),
+                        "status": _st,
+                        "calls": int(_m["n"]),
+                        "fails": int(_m["fail"])}
+        print("SRC-METRIC: {0} latency={1:.0f}ms calls={2} fails={3} "
+              "status={4}".format(_src, _mean_ms, int(_m["n"]),
+                                  int(_m["fail"]), _st))
+        if _st == "down":
+            _health_once(HEALTH_PATH, {"event": "source_degraded",
+                                       "parser": "odds_" + _src,
+                                       "detail": "all calls failed"})
+    if src_hb:
+        hb["source_metrics"] = src_hb
     os.makedirs(DATA_DIR, exist_ok=True)
     # fix7: ротация heartbeat перед append (порог 5000 строк)
     _heartbeat_rotate_if_needed(HEARTBEAT_PATH)
