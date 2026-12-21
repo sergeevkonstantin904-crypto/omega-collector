@@ -162,6 +162,12 @@ K3.5 4B-fix7 (техобслуживание):
      фьючерсы Polymarket; фильтр зовётся всегда).
   4) Всё прочее не тронуто.
 
+K3.5 A1-fix (персистентность связок):
+  save_link(match_key, match_id) — append в data/match_links.jsonl
+  с dedup по match_key (файл читается при старте модуля). Вызовы
+  добавлены: ESPN-ветка при линковке к строке расписания и
+  KALSHI-MAP при привязке тикера. Файл подхватывается git add data/.
+
 Пишет:
   data/odds_log.jsonl        (SHA-цепочка, resolution_seconds=300)
   data/heartbeat.jsonl       (append, без цепочки; ротация >5000 строк
@@ -169,6 +175,7 @@ K3.5 4B-fix7 (техобслуживание):
   data/raw/YYYY-MM-DD.jsonl.gz (multi-member gzip append, сырые ответы;
                               троттлинг 1 раз в час на (source,date))
   data/raw_tracker.json      (last_ts по {source}|{date}; чистка >7 дней)
+  data/match_links.jsonl     (A1: match_key -> match_id)
   data/health_odds.jsonl     (журнал odds-контура, НЕ data/health.jsonl —
                               отдельный, чтобы не было гонки с collect)
 Окно дат — по data/schedule.jsonl (уникальные даты kickoff).
@@ -200,6 +207,7 @@ HEALTH_PATH = os.path.join(DATA_DIR, "health_odds.jsonl")
 SCHEDULE_PATH = os.path.join(DATA_DIR, "schedule.jsonl")
 RAW_DIR = os.path.join(DATA_DIR, "raw")
 RAW_TRACKER_PATH = os.path.join(DATA_DIR, "raw_tracker.json")
+MATCH_LINKS_PATH = os.path.join(DATA_DIR, "match_links.jsonl")
 
 KALSHI_BASE = "https://api.elections.kalshi.com/trade-api/v2"
 KALSHI_URL = KALSHI_BASE + "/markets?series_ticker=KXNBA&status=open&limit=200"
@@ -306,6 +314,43 @@ _POLY_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # считается завершённым/разрешённым и НЕ печатается. НЕ удалять —
 # пригодится для 0.7 (фьючерсы Polymarket).
 _RESOLVED_PRICES = ('["1", "0"]', '["0", "1"]')
+
+# K3.5 A1-fix: dedup-набор match_key из существующего match_links.jsonl.
+_LINKS_SEEN: set = set()
+if os.path.exists(MATCH_LINKS_PATH):
+    try:
+        with open(MATCH_LINKS_PATH, encoding="utf-8") as _fh:
+            for _line in _fh:
+                _s = _line.strip()
+                if not _s:
+                    continue
+                try:
+                    _v = json.loads(_s).get("match_key")
+                except ValueError:
+                    continue
+                if _v:
+                    _LINKS_SEEN.add(_v)
+    except OSError:
+        pass
+
+
+def save_link(match_key: str, match_id: str) -> None:
+    """K3.5 A1-fix: пишет связку {match_key, match_id} в
+    data/match_links.jsonl. Идемпотентно: повторные match_key
+    (в пределах прогона и по файлу) не пишутся."""
+    if not match_key or not match_id:
+        return
+    if match_key in _LINKS_SEEN:
+        return
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(MATCH_LINKS_PATH, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"match_key": match_key,
+                                 "match_id": match_id},
+                                ensure_ascii=False) + "\n")
+        _LINKS_SEEN.add(match_key)
+    except OSError:
+        pass
 
 
 def utcnow() -> str:
@@ -627,6 +672,7 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
         if srow is not None:
             mk = odds_mod.match_key_from_schedule_row(srow)
             print("MATCHKEY {0} <-> {1}".format(mk, srow.get("match_id")))
+            save_link(mk, srow.get("match_id"))  # K3.5 A1-fix
         else:
             mk = odds_mod.match_key("NBA", kickoff,
                                     _ru_alias(home_espn),
@@ -732,6 +778,7 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
     "KALSHI-GAME-COUNT: 0 (no markets)" и return 0.
     step4-fix: дата тикера — ET, окно расписания — UTC; дизамбигуация
     по {date_iso, date_iso+1д} через _find_schedule_matches_all.
+    K3.5 A1-fix: при привязке пишется связка save_link(mk, match_id).
     """
     if printed_flags.get("kalshi_series"):
         return None
@@ -811,6 +858,7 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
             continue
         decimal = round(1.0 / p, 4)
         mk = odds_mod.match_key_from_schedule_row(srow)
+        save_link(mk, srow.get("match_id"))  # K3.5 A1-fix
         row = {
             "match_key": mk,
             "ts": ts,
