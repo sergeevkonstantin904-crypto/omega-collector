@@ -65,6 +65,28 @@ K3.5 4B-fix4:
      источников. odds_log и heartbeat НЕ троттлятся — там каждая строка
      нужна.
 
+K3.5 4B-step1 (ТЗ 0.5/0.6, разведка структуры рынков; шаг 2 — mapping):
+  В лог печатаются СЭМПЛЫ фактических объектов рынков Kalshi и
+  Polymarket (не более 3 на дату; даты с уже напечатанной структурой
+  скипаются по флагу "структура уже печаталась"), поля цены — целиком,
+  и ОДИН объект ЦЕЛИКОМ (json.dumps(..., ensure_ascii=False)[:2000])
+  первого рынка первого ненулевого ответа за цикл (один раз за прогон,
+  не на каждую дату). В odds_log при этом ничего не пишется — это
+  разведка. raw-троттлинг, sources_ok, heartbeat не затронуты.
+  Форматы:
+    "KALSHI-SAMPLE {date} [{i}]: ticker={ticker!r} title={title!r}
+     keys={sorted(market.keys())[:15]}"
+    "KALSHI-PRICE {ticker!r}: {поля с price/bid/ask/result}"
+    "POLY-SAMPLE {date} [{i}]: question={question!r} slug={slug!r}
+     keys={sorted(market.keys())[:15]}"
+    "POLY-PRICE {slug/question!r}: {поля с price/outcome/clob}"
+
+TODO(следующий мажорный фикс, НЕ делать сейчас):
+  - heartbeat.jsonl растёт на ~288 строк/день без ротации — добавить
+    месячную ротацию в gzip (heartbeat-YYYY-MM.jsonl.gz).
+  - data/raw_tracker.json со временем чистить: записи старше 7 дней
+    удалять (при загрузке/сохранении трекера).
+
 Пишет:
   data/odds_log.jsonl        (SHA-цепочка, resolution_seconds=300)
   data/heartbeat.jsonl       (append, без цепочки)
@@ -550,8 +572,89 @@ def _find_match_id(sched_rows: List[Dict], home: str, away: str,
     return srow.get("match_id") if srow else None
 
 
+# ---- разведка структуры рынков (K3.5 4B-step1, ТЗ 0.5/0.6) ----
+
+_KALSHI_PRICE_HINTS = ("price", "bid", "ask", "result")
+_POLY_PRICE_HINTS = ("price", "outcome", "clob")
+
+
+def _price_fields(market: Dict, hints) -> Dict:
+    """Поля объекта рынка, чьи ключи содержат подсказки цены/исхода."""
+    out = {}
+    for k, v in market.items():
+        kl = k.lower()
+        if any(h in kl for h in hints):
+            out[k] = v
+    return out
+
+
+def _kalshi_recon(markets: List[Dict], date: str,
+                  printed_struct_dates: set, printed_full: List[bool]) -> None:
+    """KALSHI-SAMPLE (не более 3 на дату, скип по структуре) + PRICE +
+    один полный объект первого рынка первого ненулевого ответа за цикл.
+    Разведка: в odds_log ничего не пишется.
+    """
+    if not markets:
+        return
+    # один объект целиком — один раз за прогон
+    if not printed_full[0]:
+        printed_full[0] = True
+        first = markets[0]
+        print("KALSHI-FULL: " + json.dumps(first, ensure_ascii=False)[:2000])
+    # sample по дате: не более 3; если структура (набор ключей) уже
+    # печаталась — скип
+    shown = 0
+    for i, m in enumerate(markets[:3]):
+        keys = tuple(sorted(m.keys())[:15])
+        sig = (date, keys)
+        if sig in printed_struct_dates:
+            continue
+        printed_struct_dates.add(sig)
+        print("KALSHI-SAMPLE {0} [{1}]: ticker={2!r} title={3!r} keys={4}".format(
+            date, i, m.get("ticker"), m.get("title"), list(keys)))
+        pf = _price_fields(m, _KALSHI_PRICE_HINTS)
+        if pf:
+            print("KALSHI-PRICE {0!r}: {1}".format(
+                m.get("ticker"), json.dumps(pf, ensure_ascii=False, sort_keys=True)))
+        shown += 1
+        if shown >= 3:
+            break
+
+
+def _poly_recon(markets: List[Dict], date: str,
+                printed_struct_dates: set, printed_full: List[bool]) -> None:
+    """POLY-SAMPLE (не более 3 на дату, скип по структуре) + цены +
+    один полный объект первого рынка первого ненулевого ответа за цикл.
+    Разведка: в odds_log ничего не пишется.
+    """
+    if not markets:
+        return
+    if not printed_full[0]:
+        printed_full[0] = True
+        first = markets[0]
+        print("POLY-FULL: " + json.dumps(first, ensure_ascii=False)[:2000])
+    shown = 0
+    for i, m in enumerate(markets[:3]):
+        keys = tuple(sorted(m.keys())[:15])
+        sig = (date, keys)
+        if sig in printed_struct_dates:
+            continue
+        printed_struct_dates.add(sig)
+        print("POLY-SAMPLE {0} [{1}]: question={2!r} slug={3!r} keys={4}".format(
+            date, i, m.get("question"), m.get("slug"), list(keys)))
+        pf = _price_fields(m, _POLY_PRICE_HINTS)
+        if pf:
+            print("POLY-PRICE {0!r}: {1}".format(
+                m.get("slug") or m.get("question"),
+                json.dumps(pf, ensure_ascii=False, sort_keys=True)))
+        shown += 1
+        if shown >= 3:
+            break
+
+
 def _kalshi_once(date: str, ts: str, stats: Dict, tracker: Dict[str, str],
-                 now_epoch: float) -> bool:
+                 now_epoch: float, printed_struct: set,
+                 printed_full: List[bool]) -> bool:
     """Возвращает True, если Kalshi успешно ответил с markets>0."""
     if not ENABLE_KALSHI:
         print("KALSHI {0}: disabled".format(date))
@@ -577,8 +680,10 @@ def _kalshi_once(date: str, ts: str, stats: Dict, tracker: Dict[str, str],
         stats["odds_absent"] += 1
         print("KALSHI {0}: odds_absent (markets=0)".format(date))
         return False
-    # TODO(0.7): сопоставление рынков Kalshi с match_key — отдельная
-    # итерация; в этой итерации только фиксация наличия рынка.
+    # step1: разведка структуры рынков (в odds_log не пишем)
+    _kalshi_recon(markets, date, printed_struct, printed_full)
+    # TODO(0.7 mapping): сопоставление рынков Kalshi с match_key —
+    # шаг 2, по фактам из KALSHI-SAMPLE/PRICE/FULL.
     stats["odds_absent"] += 1
     print("KALSHI {0}: markets={1} (mapping pending, odds_absent)".format(
         date, len(markets)))
@@ -586,7 +691,9 @@ def _kalshi_once(date: str, ts: str, stats: Dict, tracker: Dict[str, str],
 
 
 def _polymarket_once(date: str, ts: str, stats: Dict,
-                     tracker: Dict[str, str], now_epoch: float) -> bool:
+                     tracker: Dict[str, str], now_epoch: float,
+                     printed_struct: set,
+                     printed_full: List[bool]) -> bool:
     """Возвращает True, если Polymarket успешно ответил с markets>0."""
     if not ENABLE_POLYMARKET:
         print("POLYMARKET {0}: disabled".format(date))
@@ -612,6 +719,8 @@ def _polymarket_once(date: str, ts: str, stats: Dict,
         stats["odds_absent"] += 1
         print("POLYMARKET {0}: odds_absent (markets=0)".format(date))
         return False
+    # step1: разведка структуры рынков (в odds_log не пишем)
+    _poly_recon(markets, date, printed_struct, printed_full)
     stats["odds_absent"] += 1
     print("POLYMARKET {0}: markets={1} (mapping pending, odds_absent)".format(
         date, len(markets)))
@@ -670,6 +779,11 @@ def run_once() -> Dict:
     espn_ok = False
     kalshi_ok = False
     poly_ok = False
+    # step1: флаги разведки (структура уже печаталась; полный объект — раз)
+    printed_kalshi_struct = set()
+    printed_poly_struct = set()
+    printed_kalshi_full = [False]
+    printed_poly_full = [False]
     # fix4: эталон имён расписания — один раз в начале
     print(_sched_norm_line(sched_rows))
     if not dates:
@@ -685,11 +799,13 @@ def run_once() -> Dict:
                                 breakdown, tracker, now_epoch):
             espn_ok = True
         before2 = stats["odds_absent"]
-        if _kalshi_once(date, ts, stats, tracker, now_epoch):
+        if _kalshi_once(date, ts, stats, tracker, now_epoch,
+                        printed_kalshi_struct, printed_kalshi_full):
             kalshi_ok = True
         breakdown["kalshi"] += stats["odds_absent"] - before2
         before3 = stats["odds_absent"]
-        if _polymarket_once(date, ts, stats, tracker, now_epoch):
+        if _polymarket_once(date, ts, stats, tracker, now_epoch,
+                            printed_poly_struct, printed_poly_full):
             poly_ok = True
         breakdown["polymarket"] += stats["odds_absent"] - before3
     # fix4: sources_ok = число ИСТОЧНИКОВ (максимум 3), не событий
