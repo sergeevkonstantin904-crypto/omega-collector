@@ -1,0 +1,36 @@
+name: cron-odds
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/5 * * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  cron-odds:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run odds collector
+        env:
+          ENABLE_KALSHI: "1"
+          ENABLE_POLYMARKET: "1"
+        run: python odds_collect.py
+      - name: Validate odds store
+        run: python validate_odds_store.py
+      - name: Commit odds data
+        run: |
+          git config user.name "omega-collector-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add data/odds_log.jsonl data/heartbeat.jsonl data/raw/ data/health_odds.jsonl 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "no changes to commit"
+          else
+            git commit -m "odds $(date -u +%Y-%m-%dT%H:%MZ)"
+            git pull --rebase origin main
+            git push
+          fi
