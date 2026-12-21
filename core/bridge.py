@@ -11,8 +11,8 @@ _absorb, валидатор, хеш-цепочка не меняются; сет
         home_n, away_n, diff}
 Из записи ядром читаются ТОЛЬКО: club (совпадение с home_club/away_club),
 tier (int, не bool, in {1,2}; TIER_WEIGHT={1:1.0, 2:0.7}), availability (str in
-{"out","doubtful"}; AVAIL_WEIGHT={"out":1.0,"doubtful":0.7}).
-Вес записи = TIER_WEIGHT[tier] * AVAIL_WEIGHT[availability]. Грязная запись
+{"out","doubtful"}; AVAIL_WEIGHT={"out":1.0,"doubtful":0.7}). Вес записи =
+TIER_WEIGHT[tier] * AVAIL_WEIGHT[availability]. Грязная запись
 (tier=4, чужой клуб, None) - ПРОПУСК в ядре, не ValueError. Обратная сторона
 контракта: конвертер обязан гарантировать, что всё, что он отдал, ядром НЕ
 пропускается по типу - BRIDGE-7 (tier in (1,2), availability in ("out","doubtful")).
@@ -33,6 +33,13 @@ tier (int, не bool, in {1,2}; TIER_WEIGHT={1:1.0, 2:0.7}), availability (str i
 одинаковый вывод (BRIDGE-4). Порядок ключей dict фиксированный (п.1 ТЗ),
 порядок записей сохраняется фильтром None (порядок входа -> порядок выхода),
 пустой вход -> [] (BRIDGE-6).
+
+K3.5-fix4: в проекцию переносится поле league (из records -> availability,
+default "" если пусто/нет), схема availability расширена полем league и
+полем schema_version (константа AVAILABILITY_SCHEMA_VERSION=2; строки без
+schema_version читаются как версия 1 — обратная совместимость через
+отсутствие поля, отдельный миграционный код не нужен, availability
+пересобирается на следующем collect).
 
 Известные ограничения (docstring + отчёт; НЕ чинить в этой итерации):
   1. club пуст у живых записей -> ядро пропустит по контракту «грязное -
@@ -58,9 +65,15 @@ TIER_BY_SOURCE = {
     "bbref": 2,
 }
 
+# K3.5-fix4: версия схемы availability. Базовая версия 1 — состояние без
+# league; версия 2 добавляет league и schema_version. Строка без поля
+# schema_version читается как версия 1 (отсутствие поля = совместимость).
+AVAILABILITY_SCHEMA_VERSION = 2
+
 # Ключи выхода в фиксированном порядке (детерминизм сериализации, п.1 ТЗ).
-_OUT_KEYS = ("club", "tier", "availability", "player", "source",
-             "ts_published", "ts_collected", "dedup_key", "text")
+_OUT_KEYS = ("club", "league", "tier", "availability", "player", "source",
+             "ts_published", "ts_collected", "dedup_key", "text",
+             "schema_version")
 
 _DOUBTFUL_MARKERS = ("под вопросом", "questionable")
 
@@ -89,9 +102,10 @@ def convert_record(rec: dict, ts_collected: str) -> dict | None:
 
     Вход (records-схема): source, event_type, player, team, league, ts, text,
     text_hash. Выход (фиксированный порядок ключей):
-        club=rec["team"], tier (из TIER_BY_SOURCE), availability (маппинг),
-        player, source, ts_published=rec["ts"], ts_collected, dedup_key=text_hash,
-        text.
+        club=rec["team"], league=rec["league"] (default ""), tier (из
+        TIER_BY_SOURCE), availability (маппинг), player, source,
+        ts_published=rec["ts"], ts_collected, dedup_key=text_hash, text,
+        schema_version=AVAILABILITY_SCHEMA_VERSION.
     Фильтры (None - запись не конвертируется, не ошибка):
       - источник не из TIER_BY_SOURCE -> None (BRIDGE-3);
       - event_type не даёт availability (roster_in и прочие) -> None (K5.3).
@@ -113,6 +127,7 @@ def convert_record(rec: dict, ts_collected: str) -> dict | None:
         return None
     return {
         "club": rec.get("team", ""),
+        "league": rec.get("league") or "",
         "tier": tier,
         "availability": availability,
         "player": player,
@@ -121,6 +136,7 @@ def convert_record(rec: dict, ts_collected: str) -> dict | None:
         "ts_collected": ts_collected,
         "dedup_key": rec.get("text_hash", ""),
         "text": rec.get("text", ""),
+        "schema_version": AVAILABILITY_SCHEMA_VERSION,
     }
 
 
