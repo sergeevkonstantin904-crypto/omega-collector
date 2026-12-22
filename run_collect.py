@@ -224,6 +224,30 @@ def _refresh_schedule() -> None:
     print("SCHEDULE: matches={0} (days ok={1})".format(len(all_matches), ok_days))
 
 
+def _mixed_stats(links: List[Dict]) -> Dict:
+    """Статистика по смешанному файлу линков (fix armed_stats KeyError).
+
+    Файл match_links.jsonl содержит два формата:
+      - новостные связки: {match_id, side, dedup_key, player, club};
+      - хэш-связки cron-odds: {match_key, match_id} — поля side нет.
+    match_links.armed_stats() безусловно читает l["side"] и падает на
+    хэш-связках. Здесь считаем сами: matches/links по ВСЕМ записям,
+    both_sided — только по записям с полем side (новостной формат,
+    для которого метрика ARMED N7 и имеет смысл).
+    """
+    by_match: Dict[str, set] = {}
+    for l in links:
+        mid = l.get("match_id") or ""
+        if not mid:
+            continue
+        by_match.setdefault(mid, set())
+        if l.get("side"):
+            by_match[mid].add(l["side"])
+    both = sum(1 for sides in by_match.values()
+               if "home" in sides and "away" in sides)
+    return {"matches": len(by_match), "links": len(links), "both_sided": both}
+
+
 def _link_and_write(avail_path: str, data_dir: str) -> None:
     """K3.3-merge: MERGE вместо полной перезаписи.
 
@@ -238,6 +262,8 @@ def _link_and_write(avail_path: str, data_dir: str) -> None:
     добавляются с дедупом по (dedup_key, match_id, side). Пустой
     результат линковки не затирает непустой файл и не создаёт
     пустого файла. Запись — атомарная (tmp + os.replace).
+    Статистика считается через _mixed_stats (устойчиво к обоим
+    форматам; match_links.armed_stats падает на хэш-связках без side).
     """
     schedule_path = os.path.join(data_dir, "schedule.jsonl")
     links_path = os.path.join(data_dir, "match_links.jsonl")
@@ -265,7 +291,6 @@ def _link_and_write(avail_path: str, data_dir: str) -> None:
         parsed.append(d)
         seen_keys.add((d.get("dedup_key", ""), d.get("match_id", ""),
                        d.get("side", "")))
-        seen_keys.add((d.get("match_key", ""), d.get("match_id", ""), ""))
     kept = len(existing)
     new_added = 0
     for l in links:
@@ -284,7 +309,8 @@ def _link_and_write(avail_path: str, data_dir: str) -> None:
             fh.write(raw + "\n")
     os.replace(tmp_path, links_path)
 
-    st = match_links.armed_stats(parsed)
+    parsed.extend(links)
+    st = _mixed_stats(parsed)
     print("MATCHLINKS: kept={0} new={1} total={2} matches={3} "
           "both_sided={4}".format(kept, new_added, len(existing),
                                   st["matches"], st["both_sided"]))
