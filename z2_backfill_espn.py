@@ -1,45 +1,52 @@
 #!/usr/bin/env python3
-"""z2_backfill_espn.py v2 — бэкфилл ESPN close/open для исторических
+"""z2_backfill_espn.py v2.1 — бэкфилл ESPN close/open для исторических
 матчей NBA через summary/pickcenter.
+
+v2.1 (2026-12-22, вторая приёмка, два фикса):
+  1) TS-FIX (критично): v2 писала close-тик на kickoff+60с — ПОСЛЕ
+     tipoff. closing_line (H5) берёт только тики до tipoff
+     (pre = [x for x in day if x[0] < tp]) — close-тик отфильтровался,
+     серией оставался один open-тик, CLV считал клоуз по опен-линии.
+     Теперь: ts_open = kickoff - 3600с, ts_close = kickoff - 60с —
+     оба тика СТРОГО до tipoff, серия из двух тиков честна.
+  2) STATE V3: префикс "summary2|"; при первом запуске v3 (нет ни
+     одного summary2|-ключа) выходной файл data/backfill_odds.jsonl
+     СБРАСЫВАЕТСЯ целиком — в нём 372 v2-тика с неправильным ts
+     (после tipoff). Файл принадлежит только этому скрипту, поэтому
+     полный reset безопасен; SHA-цепочка файла начинается с GENESIS
+     заново (отдельная цепочка, основной odds_log не затрагивается).
+  3) Счётчик matched: в v2 потерян инкремент n_matched += 1 (лог
+     показывал matched=0 при matches=93). Исправлен — косметика.
 
 v2 (2026-12-22, по probe-espn-summary):
   Probe подтвердил: ESPN summary (pickcenter, провайдер DraftKings)
   ХРАНИТ moneyLine завершённых матчей, тогда как scoreboard поле odds
   для прошедших игр удаляет (v1 дала no_odds=93 при matched=93).
 
-  Что изменилось против v1:
   1) Источник кэфов — summary?event={id} (pickcenter[0]) для каждого
      события scoreboard прошедшей даты.
-  2) STATE V2: ключи дат получают префикс "summary|" — пометки v1
-     (без префикса) игнорируются, все 13 дат перепрашиваются. Если и
-     summary-версия когда-нибудь выйдет из строя — новый префикс снова
-     сбросит state.
-  3) source_feed_id = "summary/{et_date}/{event_id}" — fdate для
+  2) source_feed_id = "summary/{et_date}/{event_id}" — fdate для
      closing_line (parse_date_from_slug берёт первые 8 цифр) будет
-     ET-датой, как и задумано; чистый event id дал бы ложные 8 цифр.
-  4) Цены: pickcenter[0]["homeTeamOdds"]["moneyLine"] /
+     ET-датой; чистый event id дал бы ложные 8 цифр.
+  3) Цены: pickcenter[0]["homeTeamOdds"]["moneyLine"] /
      ["awayTeamOdds"]["moneyLine"] — КЛОУЗ (финальная) линия. Если
      pickcenter[0]["moneyline"] — live-структура
      {home/away: {close: {odds}, open: {odds}}} — извлекаются ОБА
-     уровня (open+close, два тика: open ts=kickoff, close ts=kickoff+60с).
-     Иначе — один клоуз-тик на ts=kickoff+60с (последняя известная
-     цена). market_status всегда "open" (запись букмекера, не live-статус).
-  5) Синтетический ts (осознанное упрощение, как в v1): реального
-     времени тика у бэкфилла нет; честность несёт price_class="backfill".
-     Серия из одного тика -> move=None (не попадает в SUSPECT, это
-     честно: движения линии у нас нет по построению).
-  6) Матчинг: как в v1 — по (norm_home, norm_away) из scoreboard +
-     окно ±1 день от kickoff results; перестановка НЕ принимается.
-     Команды берутся из СКОРБОРДА (homeAway), не из summary.
-  7) Линки {match_key, match_id} дозаписываются в match_links.jsonl
+     уровня (open+close, два тика). Иначе — один клоуз-тик (последняя
+     известная цена). market_status всегда "open" (запись букмекера,
+     не live-статус).
+  4) Синтетический ts (осознанное упрощение): честность несёт
+     price_class="backfill". Серия из одного тика -> move=None (не
+     попадает в SUSPECT: движения линии у нас нет по построению).
+  5) Матчинг: по (norm_home, norm_away) из scoreboard + окно ±1 день
+     от kickoff results; перестановка НЕ принимается. Команды берутся
+     из СКОРБОРДА (homeAway), не из summary.
+  6) Линки {match_key, match_id} дозаписываются в match_links.jsonl
      с дедупом — ARMED-JOIN исторических матчей.
-  8) tipoffs НЕ пишутся (как в v1): closing_line с tipoff обрежет
-     серию до клоуз-тика; move нулевой/отсутствующий по построению.
-  9) Idempotent: state по датам + дедуп по (match_key, ts, side).
-
-Проблемные дат: закрытые/отменённые матчи без pickcenter — скип со
-счётчиком no_pickcenter, дата всё равно помечается обработанной (UTC
-дата не вернётся).
+  7) tipoffs НЕ пишутся: у бэкфилл-матчей tp=None, closing_line
+     использует всю серию (оба тика) — окно H5 не режет, near_tipoff
+     не определяется (честно: реального расстояния до старта нет).
+  8) Idempotent: state по датам + дедуп по (match_key, ts, side).
 """
 from __future__ import annotations
 
@@ -58,6 +65,7 @@ RESULT_NBA = "data/results_nba.jsonl"
 OUT_PATH = "data/backfill_odds.jsonl"
 LINKS_PATH = "data/match_links.jsonl"
 STATE_PATH = "data/backfill_state.json"
+STATE_PREFIX = "summary2|"   # v2.1: state v3
 
 ESPN_URL_TEMPLATE = ("https://site.api.espn.com/apis/site/v2/sports/"
                      "basketball/nba/scoreboard?dates={date}")
@@ -301,13 +309,22 @@ def main() -> int:
         d = kd.date()
         target_dates.add(d.isoformat())
         target_dates.add((d - timedelta(days=1)).isoformat())
-    # v2: state v2 — префикс "summary|"; пометки v1 игнорируются.
-    done = {k[len("summary|"):] for k in state.keys()
-            if k.startswith("summary|")}
+    # v2.1: state v3 — префикс summary2|; пометки v1/v2 игнорируются.
+    done = {k[len(STATE_PREFIX):] for k in state.keys()
+            if k.startswith(STATE_PREFIX)}
+    if not done:
+        # Первый запуск v3: выходной файл может содержать v2-тики с
+        # неправильным ts (close после tipoff) — полный reset.
+        # Файл принадлежит только этому скрипту, цепочка начинается
+        # с GENESIS заново; основной odds_log не затрагивается.
+        if os.path.exists(OUT_PATH):
+            os.remove(OUT_PATH)
+            print("BACKFILL-RESET: data/backfill_odds.jsonl сброшен "
+                  "(v2-тики с ts после tipoff — TS-FIX v2.1)")
     todo = sorted(target_dates - done)
-    print(f"BACKFILL-PLAN v2: result_rows={len(results)} "
+    print(f"BACKFILL-PLAN v2.1: result_rows={len(results)} "
           f"et_dates_total={len(target_dates)} "
-          f"done_summary={len(done)} todo={len(todo)}")
+          f"done_summary2={len(done)} todo={len(todo)}")
     if not todo:
         print("BACKFILL-SKIP: all summary dates done")
         return 0
@@ -370,6 +387,7 @@ def main() -> int:
                 continue
             c = cands[0]
             mk = c["mk"]
+            n_matched += 1  # v2.1: инкремент восстановлен (косметика)
             matched_keys.add(mk)
             kickoff = c["kick"]
             _append_link(mk, c["row"].get("match_id", ""), link_keys)
@@ -404,8 +422,11 @@ def main() -> int:
                     a_close is None and a_open is None:
                 n_no_ml += 1
                 continue
-            ts_open = kickoff.strftime("%Y-%m-%dT%H:%M:%SZ")
-            ts_close = (kickoff + timedelta(seconds=60)).strftime(
+            # v2.1 TS-FIX: оба тика СТРОГО до tipoff (closing_line H5
+            # берёт только pre-tipoff тики). open за час, close за минуту.
+            ts_open = (kickoff - timedelta(seconds=3600)).strftime(
+                "%Y-%m-%dT%H:%M:%SZ")
+            ts_close = (kickoff - timedelta(seconds=60)).strftime(
                 "%Y-%m-%dT%H:%M:%SZ")
             for side, (dv, ov) in (("home", (h_close, h_open)),
                                    ("away", (a_close, a_open))):
@@ -433,10 +454,10 @@ def main() -> int:
                             OUT_PATH, _row(mk, ts_close, side, ov, fid))
                         existing.add(key)
                         n_rows += 1
-        state["summary|" + et_date] = now
+        state[STATE_PREFIX + et_date] = now
         print(f"BACKFILL-DATE {et_date}: events={len(events)} (processed)")
     _save_state(state)
-    print(f"BACKFILL-DONE v2: events={n_events} matched={n_matched} "
+    print(f"BACKFILL-DONE v2.1: events={n_events} matched={n_matched} "
           f"unmatched={n_unmatched} no_pickcenter={n_no_pc} "
           f"no_moneyline={n_no_ml} rows_written={n_rows} "
           f"links_written={n_links} matches={len(matched_keys)}")
