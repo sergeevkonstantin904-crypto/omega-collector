@@ -20,10 +20,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install deps
-        run: pip install numpy
+      - name: Install deps (pinned via requirements.txt)
+        run: |
+          if [ -f requirements.txt ] && [ -s requirements.txt ]; then
+            pip install -r requirements.txt
+          else
+            echo "requirements.txt missing or empty — fallback to bare numpy"
+            pip install numpy
+          fi
       - name: Run closing line register
         run: python closing_line.py
+      - name: Run fdate audit (advisory)
+        run: |
+          mkdir -p outputs
+          if [ -f audit_fdate.py ]; then
+            python audit_fdate.py > outputs/audit_fdate.txt || true
+            cat outputs/audit_fdate.txt
+          else
+            echo "audit_fdate.py not found — skipping advisory audit"
+          fi
       - name: Commit artifacts
         run: |
           git config user.name "omega-collector-bot"
