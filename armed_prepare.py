@@ -13,13 +13,13 @@
 # v2.2.1 (2026-12-22): FIX — load_links возвращает кортеж из 4 значений;
 #   диагностика ARMED-DEBUG sched sample.
 # v2.3 (2026-12-22): SCHED-HASH — строки schedule.jsonl НЕ содержат
-#   match_key (прогон: no_key_rows=71, sample без хеша). Хеш
-#   вычисляется НА МЕСТЕ той же функцией, которой писались кэфы:
-#   core.odds.match_key_from_schedule_row(r). Гарантия совпадения
-#   с match_key в odds_log — потому что это один и тот же алгоритм.
-#   Если core.odds недоступен — печатается ARMED-ERROR и fallback
-#   не выполняется (без вычисления хеша join исторических матчей
-#   невозможен).
+#   match_key; хеш вычисляется на месте через
+#   core.odds.match_key_from_schedule_row(r).
+# v2.4 (2026-12-22): BACKFILL-JOIN — data/backfill_odds.jsonl добавлен
+#   в ODDS_FILES. Причина: бэкфилл ESPN summary написал 372 тика
+#   (93 матча x 2 стороны x open/close) в отдельный файл, но armed
+#   его не читал — ARMED-JOIN остался 10 вместо ~93. closing_line
+#   файл уже подхватывал (глоб data/*odds*.jsonl), armed — нет.
 import json
 import os
 import re
@@ -44,9 +44,11 @@ RESULT_FILES = [
     ("fra", "data/results_fra.jsonl"),
     ("nba", "data/results_nba.jsonl"),
 ]
-ODDS_FILES = ["data/records.jsonl", "data/odds_log.jsonl"]
+# v2.4: + backfill_odds.jsonl (исторические ESPN open/close, 10-21.12)
+ODDS_FILES = ["data/records.jsonl", "data/odds_log.jsonl",
+              "data/backfill_odds.jsonl"]
 LINKS_FILE = "data/match_links.jsonl"
-SCHED_FILE = "data/schedule.jsonl"  # v2.2
+SCHED_FILE = "data/schedule.jsonl"
 OUT = "data/armed_universe.jsonl"
 HEX40 = set("0123456789abcdef")
 
@@ -169,7 +171,6 @@ def load_links():
     if n > 0 and len(links) == 0 and sample:
         print(f"ARMED-DEBUG links sample: {sample}")
 
-    # v2.2/v2.3: schedule.jsonl как второй источник хеш->слаг
     n_from_sched = 0
     n_sched_no_key = 0
     if os.path.exists(SCHED_FILE):
@@ -203,7 +204,8 @@ def load_links():
 
 def odds_index():
     """Build slug_or_hash -> latest odds record. Diagnoses shape.
-    v2 (D5): тики сравниваются как datetime, не как строки."""
+    v2 (D5): тики сравниваются как datetime, не как строки.
+    v2.4: читает и backfill_odds.jsonl (BACKFILL-JOIN)."""
     idx = {}
     ok = no_id = 0
     n_ts_bad = 0
@@ -275,7 +277,6 @@ def main():
     idx = odds_index()
 
     # two ways to join: direct slug key, or hash key resolved via links
-    # (v2.2: links уже обогащены schedule.jsonl + v2.3 вычисленными хешами)
     by_slug = {}
     for h, (ts, rec) in idx.items():
         slug = links.get(h)
