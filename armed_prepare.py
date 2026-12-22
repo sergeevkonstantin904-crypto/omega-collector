@@ -10,16 +10,31 @@
 # v2.2 (2026-12-22): JOIN-FIX — хеш->слаг резолвится также из
 #   data/schedule.jsonl (match_links покрывал только окно текущего
 #   прогона, исторические матчи 10-21.12 остались без линков).
-# v2.2.1 (2026-12-22): FIX — load_links возвращает кортеж из 4 значений
-#   (в v2.2 по ошибке возвращался только links -> ValueError: too many
-#   values to unpack). Плюс ARMED-DEBUG sched sample: из прогона видно
-#   added_from_schedule=0 no_key_rows=71 — строки schedule.jsonl не
-#   содержат валидного 40-hex match_key; образец строки печатается для
-#   диагностики реального формата.
+# v2.2.1 (2026-12-22): FIX — load_links возвращает кортеж из 4 значений;
+#   диагностика ARMED-DEBUG sched sample.
+# v2.3 (2026-12-22): SCHED-HASH — строки schedule.jsonl НЕ содержат
+#   match_key (прогон: no_key_rows=71, sample без хеша). Хеш
+#   вычисляется НА МЕСТЕ той же функцией, которой писались кэфы:
+#   core.odds.match_key_from_schedule_row(r). Гарантия совпадения
+#   с match_key в odds_log — потому что это один и тот же алгоритм.
+#   Если core.odds недоступен — печатается ARMED-ERROR и fallback
+#   не выполняется (без вычисления хеша join исторических матчей
+#   невозможен).
 import json
 import os
 import re
+import sys
 from datetime import datetime, timezone
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, BASE)
+
+try:
+    from core import odds as odds_mod  # noqa: E402
+except Exception as _exc:  # pragma: no cover
+    odds_mod = None
+    print(f"ARMED-ERROR: core.odds import failed: {_exc!r} — "
+          f"sched-hash fallback недоступен")
 
 RESULT_FILES = [
     ("epl", "data/results_epl.jsonl"),
@@ -111,16 +126,29 @@ def find_slug(r):
     return None
 
 
+def _sched_row_hash(r):
+    """v2.3: match_key строки расписания, вычисленный той же функцией,
+    которой odds_collect вычислял хеш при записи кэфов."""
+    if odds_mod is None:
+        return None
+    try:
+        h = odds_mod.match_key_from_schedule_row(r)
+    except Exception as exc:
+        print(f"ARMED-ERROR: match_key_from_schedule_row failed: {exc!r}")
+        return None
+    if isinstance(h, str) and len(h) == 40 and all(c in HEX40 for c in h):
+        return h
+    return None
+
+
 def load_links():
     """Build hash -> slug mapping.
 
-    v2.2: источник 1 — match_links.jsonl (как раньше); источник 2 —
-    schedule.jsonl (match_key -> match_id), ДОПОЛНЯЕТ недостающие
-    (match_links приоритетен).
-    v2.2.1: возвращает кортеж (links, n_from_links, n_from_sched,
-    n_sched_no_key). Если из расписания не добран ни один ключ —
-    печатается образец первой строки schedule (ARMED-DEBUG sched
-    sample) с обрезкой полей до 120 символов каждое.
+    v2.2: источник 1 — match_links.jsonl; источник 2 — schedule.jsonl,
+    ДОПОЛНЯЕТ недостающие (match_links приоритетен).
+    v2.3: для строк schedule без match_key хеш вычисляется через
+    core.odds.match_key_from_schedule_row.
+    Возвращает (links, n_from_links, n_from_sched, n_sched_no_key).
     """
     links = {}
     n = 0
@@ -141,18 +169,17 @@ def load_links():
     if n > 0 and len(links) == 0 and sample:
         print(f"ARMED-DEBUG links sample: {sample}")
 
-    # v2.2: schedule.jsonl как второй источник хеш->слаг
+    # v2.2/v2.3: schedule.jsonl как второй источник хеш->слаг
     n_from_sched = 0
     n_sched_no_key = 0
-    sched_sample = None
     if os.path.exists(SCHED_FILE):
         sched_rows = load_jsonl(SCHED_FILE)
         for r in sched_rows:
             if not isinstance(r, dict):
                 continue
-            if sched_sample is None:
-                sched_sample = r
             h = find_hash_key(r)
+            if h is None:
+                h = _sched_row_hash(r)  # v2.3
             s = find_slug(r)
             if not h:
                 n_sched_no_key += 1
@@ -162,11 +189,12 @@ def load_links():
                 n_from_sched += 1
         print(f"ARMED-SCHED-MAP: added_from_schedule={n_from_sched} "
               f"no_key_rows={n_sched_no_key} total_sched={len(sched_rows)}")
-        if sched_sample is not None and n_from_sched == 0:
-            fields = {k: str(v)[:120]
-                      for k, v in list(sched_sample.items())[:12]}
-            print(f"ARMED-DEBUG sched sample (fields up to 12, "
-                  f"truncated): {json.dumps(fields, ensure_ascii=False)}")
+        if n_from_sched == 0 and sched_rows and odds_mod is not None:
+            r0 = sched_rows[0]
+            h0 = _sched_row_hash(r0)
+            print(f"ARMED-DEBUG sched row[0]: hash_computed={h0!r} "
+                  f"slug={find_slug(r0)!r} home={r0.get('home')!r} "
+                  f"kickoff={r0.get('kickoff')!r}")
     else:
         print("ARMED-SCHED-MAP: schedule.jsonl отсутствует (fallback "
               "не выполнен)")
@@ -247,7 +275,7 @@ def main():
     idx = odds_index()
 
     # two ways to join: direct slug key, or hash key resolved via links
-    # (v2.2: links уже обогащены schedule.jsonl)
+    # (v2.2: links уже обогащены schedule.jsonl + v2.3 вычисленными хешами)
     by_slug = {}
     for h, (ts, rec) in idx.items():
         slug = links.get(h)
