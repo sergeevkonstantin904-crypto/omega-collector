@@ -7,6 +7,15 @@
 # v2.1 (2026-12-22): N3 — мёртвая _NUM_RE=None убрана; числовая строка
 #   ts ("1700000000") теперь парсится как epoch (консистентно с
 #   closing_line v4); счётчик ts_unparseable сохранён.
+# v2.2 (2026-12-22): JOIN-FIX — хеш->слаг резолвится также из
+#   data/schedule.jsonl (каждая строка несёт match_key и match_id).
+#   Причина: match_links.jsonl пополнялся только когда матч был в
+#   окне расписания текущего прогона odds_collect, поэтому линки
+#   покрывают только будущие матчи (23.12-01.01), а completed-матчи
+#   10-21.12 с живыми кэфами остались без линков — join давал 0.
+#   Приоритет: match_links.jsonl не перезаписывается, schedule
+#   ДОПОЛНЯЕТ недостающие. Диагностика: ARMED-SCHED-MAP, разбивка
+#   ARMED-JOIN по лигам.
 import json
 import os
 import re
@@ -22,6 +31,7 @@ RESULT_FILES = [
 ]
 ODDS_FILES = ["data/records.jsonl", "data/odds_log.jsonl"]
 LINKS_FILE = "data/match_links.jsonl"
+SCHED_FILE = "data/schedule.jsonl"  # v2.2
 OUT = "data/armed_universe.jsonl"
 HEX40 = set("0123456789abcdef")
 
@@ -102,7 +112,14 @@ def find_slug(r):
 
 
 def load_links():
-    """Build hash -> slug mapping from match_links.jsonl."""
+    """Build hash -> slug mapping.
+
+    v2.2: источник 1 — match_links.jsonl (как раньше); источник 2 —
+    schedule.jsonl (match_key -> match_id), ДОПОЛНЯЕТ недостающие
+    (перезапись существующих не делаем: линки-файл приоритетен как
+    единственный источник для UNLINKED-ключей ESPN).
+    Возвращает (links, n_from_links, n_from_sched, n_sched_skipped_no_key).
+    """
     links = {}
     n = 0
     sample = None
@@ -117,9 +134,32 @@ def load_links():
                 links[h] = s
             if sample is None:
                 sample = json.dumps(r, ensure_ascii=False)[:220]
-    print(f"ARMED-LINKS: records={n} mapped={len(links)}")
+    n_from_links = len(links)
+    print(f"ARMED-LINKS: records={n} mapped={n_from_links}")
     if n > 0 and len(links) == 0 and sample:
         print(f"ARMED-DEBUG links sample: {sample}")
+
+    # v2.2: schedule.jsonl как второй источник хеш->слаг
+    n_from_sched = 0
+    n_sched_no_key = 0
+    if os.path.exists(SCHED_FILE):
+        for r in load_jsonl(SCHED_FILE):
+            if not isinstance(r, dict):
+                continue
+            h = find_hash_key(r)
+            s = find_slug(r)
+            if not h:
+                n_sched_no_key += 1
+                continue
+            if h not in links and s:
+                links[h] = s
+                n_from_sched += 1
+    if os.path.exists(SCHED_FILE):
+        print(f"ARMED-SCHED-MAP: added_from_schedule={n_from_sched} "
+              f"no_key_rows={n_sched_no_key}")
+    else:
+        print("ARMED-SCHED-MAP: schedule.jsonl отсутствует (fallback "
+              "не выполнен)")
     return links
 
 
@@ -193,10 +233,11 @@ def main():
             })
     print("ARMED-RESULTS: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
 
-    links = load_links()
+    links, _n_links, _n_sched, _n_nok = load_links()
     idx = odds_index()
 
     # two ways to join: direct slug key, or hash key resolved via links
+    # (v2.2: links уже обогащены schedule.jsonl)
     by_slug = {}
     for h, (ts, rec) in idx.items():
         slug = links.get(h)
@@ -211,12 +252,21 @@ def main():
     print(f"ARMED-LINKS: odds keys resolved to slugs={len(by_slug)} of {len(idx)}")
 
     joined = 0
+    joined_by_league = {}
+    unmatched_nba = 0
     for u in universe:
         hit = by_slug.get(u["match_id"])
         if hit:
             u["odds"] = hit[1]
             joined += 1
-    print(f"ARMED-JOIN: joined={joined}/{len(universe)}")
+            joined_by_league[u["league"]] = joined_by_league.get(u["league"], 0) + 1
+        elif u["league"] == "nba":
+            unmatched_nba += 1
+    print(f"ARMED-JOIN: joined={joined}/{len(universe)} "
+          f"by_league={json.dumps(joined_by_league, ensure_ascii=False)}")
+    if unmatched_nba:
+        print(f"ARMED-WARN: nba_unmatched={unmatched_nba} — NBA-результаты "
+              f"без кэфов (матч не был в окне сбора или odds нет)")
     if joined == 0 and idx:
         some_odds = next(iter(idx.keys()), "")
         some_uni = universe[0]["match_id"] if universe else ""
