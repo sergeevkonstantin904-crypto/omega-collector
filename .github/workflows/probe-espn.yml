@@ -1,0 +1,18 @@
+name: probe-espn-summary
+on:
+  workflow_dispatch:   # запускается вручную кнопкой Run workflow
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Probe ESPN summary for historical odds
+        run: python probe_espn_summary.py
