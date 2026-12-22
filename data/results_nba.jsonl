@@ -87,3 +87,4 @@
 {"match_id": "nba-20261211-leykers-yuta", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-11T03:00Z", "home": "leykers", "away": "yuta", "home_goals": 119, "away_goals": 120}
 {"match_id": "nba-20261211-sakramento-minnesota", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-11T03:00Z", "home": "sakramento", "away": "minnesota", "home_goals": 109, "away_goals": 106}
 {"match_id": "nba-20261211-klippers-khyuston", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-11T03:30Z", "home": "klippers", "away": "khyuston", "home_goals": 113, "away_goals": 127}
+{"match_id": "nba-20261222-novyy-orlean-memfis", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-22T01:00Z", "home": "novyy-orlean", "away": "memfis", "home_goals": 90, "away_goals": 102}
