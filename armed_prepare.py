@@ -3,18 +3,13 @@
 # Joins via data/match_links.jsonl (hash matchkey -> slug match_id).
 # Writes data/armed_universe.jsonl. Idempotent: full rewrite, stable output.
 #
-# v2 (2026-12-22, по триажу ревью):
-#   D5 FIX: тики сравниваются как распарсенные datetime, а не строки.
-#   Раньше сравнение было лексикографическим: "2026-12-22T10:00:00Z" vs
-#   "2026-12-22 10:00:00" дали бы неверный порядок. Теперь ISO-строки
-#   парсятся; нераспознанный ts считается самым старым (datetime.min)
-#   со счётчиком n_ts_bad. Разрешение ничьих (равные тики) сохранено:
-#   побеждает запись позже по файлу, как и раньше.
-#   D11 FIX: load_jsonl считает пропущенные строки (пустые/битый JSON)
-#   и печатает счётчик — молчаливой потери данных больше нет.
-#   Формат вывода не менялся: armed_universe.jsonl остаётся стабильным.
+# v2 (2026-12-22): D5 parsed-timestamp comparison; D11 skip counters.
+# v2.1 (2026-12-22): N3 — мёртвая _NUM_RE=None убрана; числовая строка
+#   ts ("1700000000") теперь парсится как epoch (консистентно с
+#   closing_line v4); счётчик ts_unparseable сохранён.
 import json
 import os
+import re
 from datetime import datetime, timezone
 
 RESULT_FILES = [
@@ -30,27 +25,36 @@ LINKS_FILE = "data/match_links.jsonl"
 OUT = "data/armed_universe.jsonl"
 HEX40 = set("0123456789abcdef")
 
-_NUM_RE = None  # числовые ts не встречаются в odds_log; ISO — основной путь
+_NUM_RE = re.compile(r"-?\d+(\.\d+)?")
+
+
+def _ts_from_epoch(v):
+    """v2.1 (N3): секунды/мс/мкс/нс; отрицательные -> None."""
+    if v < 0:
+        return None
+    try:
+        a = abs(v)
+        if a >= 1e18:
+            return datetime.fromtimestamp(v / 1e9, tz=timezone.utc)
+        if a >= 1e14:
+            return datetime.fromtimestamp(v / 1e6, tz=timezone.utc)
+        if a >= 1e11:
+            return datetime.fromtimestamp(v / 1e3, tz=timezone.utc)
+        return datetime.fromtimestamp(v, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 def parse_ts(v):
-    """v2 (D5): строковый/числовой ts -> aware datetime UTC; None, если
-    распознать не удалось."""
+    """v2 (D5): строковый/числовой ts -> aware datetime UTC.
+    v2.1 (N3): числовая строка трактуется как epoch."""
     if v is None:
         return None
     if isinstance(v, (int, float)) and not isinstance(v, bool):
-        try:
-            a = abs(float(v))
-            if a >= 1e18:
-                return datetime.fromtimestamp(float(v) / 1e9, tz=timezone.utc)
-            if a >= 1e14:
-                return datetime.fromtimestamp(float(v) / 1e6, tz=timezone.utc)
-            if a >= 1e11:
-                return datetime.fromtimestamp(float(v) / 1e3, tz=timezone.utc)
-            return datetime.fromtimestamp(float(v), tz=timezone.utc)
-        except (OverflowError, OSError, ValueError):
-            return None
+        return _ts_from_epoch(float(v))
     s = str(v).strip()
+    if _NUM_RE.fullmatch(s):
+        return _ts_from_epoch(float(s))
     s = s.replace("Z", "+00:00")
     try:
         dt = datetime.fromisoformat(s)
@@ -145,7 +149,6 @@ def odds_index():
             if ts_dt is None:
                 n_ts_bad += 1
             else:
-                # короткая диагностика формата (первый маркер до 'T')
                 ts_formats.add("ISO-T" if "T" in str(ts_raw or "")
                                else "other")
             if ts_dt is None:
