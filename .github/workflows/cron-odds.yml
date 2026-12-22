@@ -31,6 +31,8 @@ jobs:
         run: python results_load.py
       - name: Load NBA results
         run: python results_nba_load.py
+      - name: Backfill ESPN closing lines (historical, state-tracked)
+        run: python z2_backfill_espn.py
       - name: Build armed universe
         run: python armed_prepare.py
       - name: Collect odds
@@ -66,7 +68,6 @@ jobs:
               echo "REBASE-CONFLICT files: $conflicted — resolving by union"
               for f in $conflicted; do
                 if [ -f "$f" ]; then
-                  # удалить строки-маркеры конфликтов; обе ветви остаются
                   sed -i '/^<<<<<<< /d; /^=======$/d; /^>>>>>>> /d' "$f"
                   git add "$f"
                 fi
