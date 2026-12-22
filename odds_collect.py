@@ -111,7 +111,7 @@ K3.5 4B-step4 (KALSHI MAPPING + Polymarket разведка игр, одна и�
         рынок+сторона.
      f) диагностика один раз за прогон:
         "KALSHI-MAP: written=N skipped=M unknown_tricodes=K mismatches=C
-         date_skips=D".
+         rematch_resolved=R date_skips=D".
   2) POLYMARKET — разведка игр внутри тега (один раз за прогон).
   3) ESPN, sources_ok, heartbeat, raw-троттлинг, SHA-цепочка — не
      тронуты.
@@ -199,6 +199,15 @@ K3.5 4B-fix8 (2026-12-22, fix ESPN-линковки реваншей):
   закрыт fix7c (KALSHI-DATE-SKIP).
   Затронуты: _kickoff_date (новый), _find_schedule_match,
   _find_match_id, _extract_espn_odds. Всё прочее не тронуто.
+
+K3.5 4B-fix9 (2026-12-22, честный счётчик KALSHI-MAP):
+  mismatches инкрементится ТОЛЬКО когда дата выбранной строки
+  РЕАЛЬНО отличается от даты тикера. Правильная дизамбигуация
+  реванша с совпадающей датой (прецедент WASCLE:
+  sched=2026-12-27 ticker=2026-12-27) печатается как
+  KALSHI-REMATCH-RESOLVED и в mismatches НЕ входит.
+  Диагностика KALSHI-MAP дополнена rematch_resolved=R.
+  Затронута только _kalshi_series_probe. Всё прочее не тронуто.
 
 K3.5 A1-fix (персистентность связок):
   save_link(match_key, match_id) — append в data/match_links.jsonl
@@ -932,10 +941,13 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
     Один раз за прогон. Возвращает число записанных строк (или None,
     если probe уже выполнялся). Диагностика:
       KALSHI-MAP: written=N skipped=M unknown_tricodes=K mismatches=C
-                  date_skips=D
+                  rematch_resolved=R date_skips=D
       KALSHI-SKIP {ticker}: outside schedule window
       KALSHI-UNKNOWN-TRICODE: XXX
-      KALSHI-DATE-MISMATCH {ticker}: sched={d} ticker={date_iso}
+      KALSHI-REMATCH-RESOLVED {ticker}: sched={d} ticker={date_iso} —
+          реванш тех же команд, выбрана строка с совпадающей датой (fix9)
+      KALSHI-DATE-MISMATCH {ticker}: sched={d} ticker={date_iso} —
+          только при РЕАЛЬНОМ расхождении дат (fix9)
       KALSHI-DATE-SKIP {ticker}: sched-first={d} ticker={date_iso}
     fix5: fallback /series?limit=1000 УДАЛЁН; при markets==0 —
     "KALSHI-GAME-COUNT: 0 (no markets)" и return 0.
@@ -948,6 +960,11 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
     игре 30.12 и залила её серию live-ценами.
     step4-fix: дата тикера — ET, окно расписания — UTC; дизамбигуация
     по {date_iso, date_iso+1д} через _find_schedule_matches_all.
+    fix9 (2026-12-22): счётчик mismatches инкрементится ТОЛЬКО когда
+    дата выбранной строки реально отличается от даты тикера. Раньше
+    любая дизамбигуация реванша (даже с совпадающей датой, напр.
+    WASCLE sched=2026-12-27 ticker=2026-12-27) печаталась как
+    KALSHI-DATE-MISMATCH — лог вводил в заблуждение.
     K3.5 A1-fix: при привязке пишется связка save_link(mk, match_id).
     """
     if printed_flags.get("kalshi_series"):
@@ -970,6 +987,7 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
     skipped = 0
     unknown_tricodes = 0
     mismatches = 0
+    rematch_resolved = 0  # fix9
     date_skips = 0  # fix7c
     for m in markets:
         ticker = m.get("ticker") or ""
@@ -1019,10 +1037,17 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
                 date_iso))
             continue
         if srow is not matches[0] and len(matches) > 1:
-            mismatches += 1
             d = odds_mod._date_iso(srow.get("kickoff") or "")
-            print("KALSHI-DATE-MISMATCH {0}: sched={1} ticker={2}".format(
-                ticker, d, date_iso))
+            if d == date_iso:
+                # fix9: реванш с СОВПАДАЮЩЕЙ датой — корректная
+                # дизамбигуация, не mismatch
+                rematch_resolved += 1
+                print("KALSHI-REMATCH-RESOLVED {0}: sched={1} "
+                      "ticker={2}".format(ticker, d, date_iso))
+            else:
+                mismatches += 1
+                print("KALSHI-DATE-MISMATCH {0}: sched={1} "
+                      "ticker={2}".format(ticker, d, date_iso))
         home_ru = srow.get("home") or ""
         if TRICODE_RU.get(side_code) == home_ru:
             side = "home"
@@ -1060,8 +1085,9 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
         written += 1
         stats["odds_rows"] += 1
     print("KALSHI-MAP: written={0} skipped={1} unknown_tricodes={2} "
-          "mismatches={3} date_skips={4}".format(
-              written, skipped, unknown_tricodes, mismatches, date_skips))
+          "mismatches={3} rematch_resolved={4} date_skips={5}".format(
+              written, skipped, unknown_tricodes, mismatches,
+              rematch_resolved, date_skips))
     return written
 
 
