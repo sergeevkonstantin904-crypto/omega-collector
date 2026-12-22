@@ -2,10 +2,20 @@
 # ARMED: build candidate universe = results (outcomes) + pre-match odds.
 # Joins via data/match_links.jsonl (hash matchkey -> slug match_id).
 # Writes data/armed_universe.jsonl. Idempotent: full rewrite, stable output.
-import glob
-import gzip
+#
+# v2 (2026-12-22, по триажу ревью):
+#   D5 FIX: тики сравниваются как распарсенные datetime, а не строки.
+#   Раньше сравнение было лексикографическим: "2026-12-22T10:00:00Z" vs
+#   "2026-12-22 10:00:00" дали бы неверный порядок. Теперь ISO-строки
+#   парсятся; нераспознанный ts считается самым старым (datetime.min)
+#   со счётчиком n_ts_bad. Разрешение ничьих (равные тики) сохранено:
+#   побеждает запись позже по файлу, как и раньше.
+#   D11 FIX: load_jsonl считает пропущенные строки (пустые/битый JSON)
+#   и печатает счётчик — молчаливой потери данных больше нет.
+#   Формат вывода не менялся: armed_universe.jsonl остаётся стабильным.
 import json
 import os
+from datetime import datetime, timezone
 
 RESULT_FILES = [
     ("epl", "data/results_epl.jsonl"),
@@ -20,18 +30,54 @@ LINKS_FILE = "data/match_links.jsonl"
 OUT = "data/armed_universe.jsonl"
 HEX40 = set("0123456789abcdef")
 
+_NUM_RE = None  # числовые ts не встречаются в odds_log; ISO — основной путь
+
+
+def parse_ts(v):
+    """v2 (D5): строковый/числовой ts -> aware datetime UTC; None, если
+    распознать не удалось."""
+    if v is None:
+        return None
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        try:
+            a = abs(float(v))
+            if a >= 1e18:
+                return datetime.fromtimestamp(float(v) / 1e9, tz=timezone.utc)
+            if a >= 1e14:
+                return datetime.fromtimestamp(float(v) / 1e6, tz=timezone.utc)
+            if a >= 1e11:
+                return datetime.fromtimestamp(float(v) / 1e3, tz=timezone.utc)
+            return datetime.fromtimestamp(float(v), tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    s = str(v).strip()
+    s = s.replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
 
 def load_jsonl(path):
+    """v2 (D11): счётчик пропусков печатается, если >0."""
     recs = []
+    n_skip = 0
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
-                if line:
-                    try:
-                        recs.append(json.loads(line))
-                    except json.JSONDecodeError:
-                        pass
+                if not line:
+                    n_skip += 1
+                    continue
+                try:
+                    recs.append(json.loads(line))
+                except json.JSONDecodeError:
+                    n_skip += 1
+    if n_skip:
+        print(f"ARMED-SKIP {path}: skipped={n_skip}")
     return recs
 
 
@@ -74,9 +120,12 @@ def load_links():
 
 
 def odds_index():
-    """Build slug_or_hash -> latest odds record. Diagnoses shape."""
+    """Build slug_or_hash -> latest odds record. Diagnoses shape.
+    v2 (D5): тики сравниваются как datetime, не как строки."""
     idx = {}
     ok = no_id = 0
+    n_ts_bad = 0
+    ts_formats = set()
     sample = None
     for path in ODDS_FILES:
         if not os.path.exists(path):
@@ -91,11 +140,24 @@ def odds_index():
             ok += 1
             if sample is None:
                 sample = json.dumps(r, ensure_ascii=False)[:220]
-            ts = str(r.get("tick") or r.get("ts") or r.get("timestamp") or "")
+            ts_raw = r.get("tick") or r.get("ts") or r.get("timestamp")
+            ts_dt = parse_ts(ts_raw)
+            if ts_dt is None:
+                n_ts_bad += 1
+            else:
+                # короткая диагностика формата (первый маркер до 'T')
+                ts_formats.add("ISO-T" if "T" in str(ts_raw or "")
+                               else "other")
+            if ts_dt is None:
+                ts_dt = datetime.min.replace(tzinfo=timezone.utc)
             cur = idx.get(h)
-            if cur is None or ts >= cur[0]:
-                idx[h] = (ts, r)
-    print(f"ARMED-ODDS: records_ok={ok} records_no_id={no_id}")
+            if cur is None or ts_dt >= cur[0]:   # ничья: позже по файлу, как v1
+                idx[h] = (ts_dt, r)
+    print(f"ARMED-ODDS: records_ok={ok} records_no_id={no_id} "
+          f"ts_unparseable={n_ts_bad}")
+    if len(ts_formats) > 1:
+        print(f"ARMED-WARN ts-formats={sorted(ts_formats)} — в данных "
+              f"несколько форматов тика, D5-фикс обрабатывает их корректно")
     if sample:
         print(f"ARMED-DEBUG odds record sample: {sample}")
     return idx
