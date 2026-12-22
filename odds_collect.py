@@ -186,6 +186,20 @@ K3.5 4B-fix7c (2026-12-22, fix live-блоаута POR-BKN):
   Всё прочее (ESPN moneyline, A1, Z2-patch, троттлинг, ротация) — не
   тронуто.
 
+K3.5 4B-fix8 (2026-12-22, fix ESPN-линковки реваншей):
+  LINK-DATE-REJECT: _find_schedule_match получил опциональный
+  kickoff. С kickoff среди ВСЕХ совпадений по именам выбирается
+  строка, чья дата kickoff входит в окно {D-1, D, D+1} (D — UTC-дата
+  kickoff ESPN). Если ни одна не входит — None: событие печатает
+  "ESPN ...: LINK-DATE-REJECT ... -> UNLINKED" и match_key
+  строится от ESPN-имён (не цепляется к чужой игре). Прецедент
+  (audit_fdate v2): матчи 21.12 (POR-BKN, MIA-CHI) цеплялись к
+  реваншам 30.12/24.12 тех же команд — тикеры были валидные, но
+  линковка брала первую попавшуюся пару команд. Kalshi-аналог
+  закрыт fix7c (KALSHI-DATE-SKIP).
+  Затронуты: _kickoff_date (новый), _find_schedule_match,
+  _find_match_id, _extract_espn_odds. Всё прочее не тронуто.
+
 K3.5 A1-fix (персистентность связок):
   save_link(match_key, match_id) — append в data/match_links.jsonl
   с dedup по match_key (файл читается при старте модуля). Вызовы
@@ -592,20 +606,68 @@ def _norm_sched_name(name: str) -> str:
     return odds_mod.norm_team(name or "")
 
 
+def _kickoff_date(kickoff: str):
+    """fix8: UTC-дата kickoff строки ESPN ('2026-12-22T00:30Z' ->
+    date(2026,12,22)); пустое/битое -> None."""
+    if not kickoff:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(kickoff).replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.date()
+
+
 def _find_schedule_match(sched_rows: List[Dict], home_espn: str,
-                         away_espn: str) -> Optional[Dict]:
+                         away_espn: str, kickoff: str = None) -> Optional[Dict]:
+    """fix8 (LINK-DATE-REJECT): дизамбигуация по дате.
+
+    Без kickoff — прежнее поведение: первое совпадение по именам
+    (прямой порядок home/away, затем перестановка).
+    С kickoff (строка ESPN): среди ВСЕХ совпадений по именам
+    выбирается строка, чья _date_iso(kickoff) входит в окно
+    {D-1, D, D+1}, где D — UTC-дата kickoff ESPN (UTC >= ET, поэтому
+    окно симметрично с запасом). Если ни одна не входит — None:
+    вызывающий код печатает LINK-DATE-REJECT и НЕ привязывает
+    к чужой игре. Прецедент: матч 21.12 (POR-BKN, MIA-CHI) цеплялся
+    к реваншам 30.12/24.12 тех же команд.
+    """
     nh = _norm_espn_name(home_espn)
     na = _norm_espn_name(away_espn)
     if not nh or not na:
         return None
+    matched = []
     for r in sched_rows:
         if (_norm_sched_name(r.get("home")) == nh and
                 _norm_sched_name(r.get("away")) == na):
-            return r
-    for r in sched_rows:
-        rh = _norm_sched_name(r.get("home"))
-        ra = _norm_sched_name(r.get("away"))
-        if rh and ra and {rh, ra} == {nh, na}:
+            matched.append(r)
+    if not matched:
+        for r in sched_rows:
+            rh = _norm_sched_name(r.get("home"))
+            ra = _norm_sched_name(r.get("away"))
+            if rh and ra and {rh, ra} == {nh, na}:
+                matched.append(r)
+    if not matched:
+        return None
+    if kickoff is None:
+        return matched[0]
+    d_espn = _kickoff_date(kickoff)
+    if d_espn is None:
+        return matched[0]
+    from datetime import timedelta
+    allowed = {d_espn - timedelta(days=1), d_espn,
+               d_espn + timedelta(days=1)}
+    for r in matched:
+        d_sched = odds_mod._date_iso(r.get("kickoff") or "")
+        if not d_sched:
+            continue
+        try:
+            ds = datetime.strptime(d_sched, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if ds in allowed:
             return r
     return None
 
@@ -756,18 +818,28 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
         away_espn = ((away.get("team") or {}).get("displayName") or
                      away.get("team", {}).get("name") or "")
         kickoff = comp.get("date") or ev.get("date") or ""
-        srow = _find_schedule_match(sched_rows, home_espn, away_espn)
+        # fix8: линковка с дизамбигуацией по дате kickoff
+        srow = _find_schedule_match(sched_rows, home_espn, away_espn,
+                                    kickoff=kickoff)
         if srow is not None:
             mk = odds_mod.match_key_from_schedule_row(srow)
             print("MATCHKEY {0} <-> {1}".format(mk, srow.get("match_id")))
             save_link(mk, srow.get("match_id"))  # K3.5 A1-fix
         else:
+            nm = _find_schedule_match(sched_rows, home_espn, away_espn)
+            if nm is not None:
+                print("ESPN {0} {1} vs {2}: LINK-DATE-REJECT (sched={3} "
+                      "vs espn_kickoff_date={4}) -> UNLINKED".format(
+                          date, home_espn, away_espn,
+                          odds_mod._date_iso(nm.get("kickoff") or ""),
+                          _kickoff_date(kickoff)))
+            else:
+                print("ESPN {0} {1} vs {2}: UNLINKED (norm: {3} vs {4})".format(
+                    date, home_espn, away_espn,
+                    _norm_espn_name(home_espn), _norm_espn_name(away_espn)))
             mk = odds_mod.match_key("NBA", kickoff,
                                     _ru_alias(home_espn),
                                     _ru_alias(away_espn))
-            print("ESPN {0} {1} vs {2}: UNLINKED (norm: {3} vs {4})".format(
-                date, home_espn, away_espn,
-                _norm_espn_name(home_espn), _norm_espn_name(away_espn)))
         save_tipoff(mk, kickoff)  # Z2-patch: время старта для клоузинга
         odds_list = comp.get("odds") or []
         if not odds_list:
@@ -829,7 +901,7 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
 
 def _find_match_id(sched_rows: List[Dict], home: str, away: str,
                    kickoff: str) -> Optional[str]:
-    srow = _find_schedule_match(sched_rows, home, away)
+    srow = _find_schedule_match(sched_rows, home, away, kickoff=kickoff)
     return srow.get("match_id") if srow else None
 
 
