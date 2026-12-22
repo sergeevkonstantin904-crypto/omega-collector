@@ -1,12 +1,12 @@
 {"detail": "fetch: FetchError('fetch failed: https://www.sport-express.ru/rss/: HTTP Error 403: Forbidden')", "event": "source_unavailable", "parser": "sportsexpress", "ts": "2026-12-18T02:36:19Z"}
 {"detail": "fetch: FetchError('fetch failed: https://www.sports.ru/rss/news.xml: HTTP Error 404: Not Found')", "event": "source_unavailable", "parser": "sportsru", "ts": "2026-12-18T02:36:24Z"}
 {"detail": "fetch: FetchError('fetch failed: https://vtb-league.com/news/: HTTP Error 404: Not Found')", "event": "source_unavailable", "parser": "vtb", "ts": "2026-12-18T02:36:29Z"}
-{"count": 32, "detail": "empty: parser returned 0 records", "event": "source_unavailable", "parser": "bbref", "ts": "2026-12-18T03:08:10Z"}
-{"count": 31, "detail": "empty: parser returned 0 records", "event": "source_unavailable", "parser": "championat", "ts": "2026-12-18T03:08:11Z"}
-{"count": 32, "detail": "fetch: FetchError('fetch failed: https://www.sport-express.ru/news/: HTTP Error 403: Forbidden')", "event": "source_unavailable", "parser": "sportsexpress", "ts": "2026-12-18T03:08:15Z"}
+{"count": 33, "detail": "empty: parser returned 0 records", "event": "source_unavailable", "parser": "bbref", "ts": "2026-12-18T03:08:10Z"}
+{"count": 32, "detail": "empty: parser returned 0 records", "event": "source_unavailable", "parser": "championat", "ts": "2026-12-18T03:08:11Z"}
+{"count": 33, "detail": "fetch: FetchError('fetch failed: https://www.sport-express.ru/news/: HTTP Error 403: Forbidden')", "event": "source_unavailable", "parser": "sportsexpress", "ts": "2026-12-18T03:08:15Z"}
 {"detail": "sportsru: bad timestamp: '2026-13-45T99:99:00Z'", "event": "parse_error", "parser": "sportsru", "src": "bad_sportsru.html", "ts": ""}
-{"count": 32, "detail": "empty: parser returned 0 records", "event": "source_unavailable", "parser": "telegram", "ts": "2026-12-18T03:30:13Z"}
-{"count": 32, "detail": "empty: parser returned 0 records", "event": "source_unavailable", "parser": "vtb", "ts": "2026-12-18T03:30:14Z"}
+{"count": 33, "detail": "empty: parser returned 0 records", "event": "source_unavailable", "parser": "telegram", "ts": "2026-12-18T03:30:13Z"}
+{"count": 33, "detail": "empty: parser returned 0 records", "event": "source_unavailable", "parser": "vtb", "ts": "2026-12-18T03:30:14Z"}
 {"detail": "parse: 0 schedule records", "event": "source_unavailable", "parser": "schedule", "ts": "2026-12-18T06:58:37Z"}
 {"detail": "schedule: no data in window (2026-12-18: fetch URLError(SSLCertVerificationError(1, \"[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: Hostname mismatch, certificate is not valid for 'data.nba.net'. (_ssl.c:1018)\")); 2026-12-19: fetch URLError(SSLCertVerificationError(1, \"[SSL: CERTIFICATE", "event": "source_unavailable", "parser": "schedule", "ts": "2026-12-18T07:38:07Z"}
 {"count": 1, "detail": "fetch: FetchError('fetch failed: https://www.championat.com/: <urlopen error _ssl.c:1001: The handshake operation timed out>')", "event": "source_unavailable", "parser": "championat", "ts": "2026-12-22T14:41:48Z"}
