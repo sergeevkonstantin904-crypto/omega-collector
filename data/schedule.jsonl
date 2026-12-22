@@ -54,3 +54,18 @@
 {"away": "Бруклин", "home": "Портленд", "kickoff": "2026-12-30T03:00:00Z", "league": "NBA", "match_id": "nba-20261230-portlend-bruklin"}
 {"away": "Филадельфия", "home": "Сакраменто", "kickoff": "2026-12-30T03:00:00Z", "league": "NBA", "match_id": "nba-20261230-sakramento-filadelfiya"}
 {"away": "Хьюстон", "home": "Лейкерс", "kickoff": "2026-12-30T03:30:00Z", "league": "NBA", "match_id": "nba-20261230-leykers-khyuston"}
+{"away": "Новый Орлеан", "home": "Детройт", "kickoff": "2026-12-31T00:00:00Z", "league": "NBA", "match_id": "nba-20261231-detroyt-novyy-orlean"}
+{"away": "Вашингтон", "home": "Торонто", "kickoff": "2026-12-31T00:30:00Z", "league": "NBA", "match_id": "nba-20261231-toronto-vashington"}
+{"away": "Бостон", "home": "Чикаго", "kickoff": "2026-12-31T01:00:00Z", "league": "NBA", "match_id": "nba-20261231-chikago-boston"}
+{"away": "Филадельфия", "home": "Финикс", "kickoff": "2026-12-31T02:00:00Z", "league": "NBA", "match_id": "nba-20261231-finiks-filadelfiya"}
+{"away": "Нью-Йорк", "home": "Юта", "kickoff": "2026-12-31T02:00:00Z", "league": "NBA", "match_id": "nba-20261231-yuta-nyu-york"}
+{"away": "Хьюстон", "home": "Голден Стейт", "kickoff": "2026-12-31T03:00:00Z", "league": "NBA", "match_id": "nba-20261231-golden-steyt-khyuston"}
+{"away": "Сан-Антонио", "home": "Шарлотт", "kickoff": "2026-12-31T18:00:00Z", "league": "NBA", "match_id": "nba-20261231-sharlott-san-antonio"}
+{"away": "Милуоки", "home": "Атланта", "kickoff": "2026-12-31T20:00:00Z", "league": "NBA", "match_id": "nba-20261231-atlanta-miluoki"}
+{"away": "Орландо", "home": "Индиана", "kickoff": "2026-12-31T20:00:00Z", "league": "NBA", "match_id": "nba-20261231-indiana-orlando"}
+{"away": "Клипперс", "home": "Кливленд", "kickoff": "2026-12-31T20:00:00Z", "league": "NBA", "match_id": "nba-20261231-klivlend-klippers"}
+{"away": "Денвер", "home": "Миннесота", "kickoff": "2026-12-31T21:00:00Z", "league": "NBA", "match_id": "nba-20261231-minnesota-denver"}
+{"away": "Бруклин", "home": "Сакраменто", "kickoff": "2026-12-31T23:00:00Z", "league": "NBA", "match_id": "nba-20261231-sakramento-bruklin"}
+{"away": "Лейкерс", "home": "Новый Орлеан", "kickoff": "2027-01-01T01:00:00Z", "league": "NBA", "match_id": "nba-20270101-novyy-orlean-leykers"}
+{"away": "Майами", "home": "Оклахома", "kickoff": "2027-01-01T01:00:00Z", "league": "NBA", "match_id": "nba-20270101-oklakhoma-mayami"}
+{"away": "Нью-Йорк", "home": "Финикс", "kickoff": "2027-01-01T02:00:00Z", "league": "NBA", "match_id": "nba-20270101-finiks-nyu-york"}
