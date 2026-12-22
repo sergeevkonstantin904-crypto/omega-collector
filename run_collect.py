@@ -10,7 +10,8 @@
 data/translit_pending.txt (кириллические имена без соответствия),
 data/availability.jsonl (проекция на контракт ядра R8.4 K5.3, полная перезапись),
 data/schedule.jsonl (K3.4: расписание будущих матчей, полная перезапись),
-data/match_links.jsonl (K3.3: связка availability-записей с расписанием).
+data/match_links.jsonl (K3.3: связка availability-записей с расписанием;
+K3.3-guard: пустой результат линковки НЕ затирает непустой файл).
 """
 from __future__ import annotations
 
@@ -227,6 +228,18 @@ def _link_and_write(avail_path: str, data_dir: str) -> None:
         with open(avail_path, encoding="utf-8") as fh:
             avail_rows = [json.loads(line) for line in fh if line.strip()]
     links = match_links.link_records(avail_rows, sched)
+    # K3.3-guard: пустой результат линковки не затирает непустую копилку.
+    # Один сбойный прогон (сеть, пустой парс источников) не должен стирать
+    # накопленные линки: считаем строки существующего файла и при
+    # links=0 при prev>0 пропускаем запись с отчётом в лог.
+    prev_count = 0
+    if os.path.exists(links_path):
+        with open(links_path, encoding="utf-8") as fh:
+            prev_count = sum(1 for line in fh if line.strip())
+    if not links and prev_count > 0:
+        print("MATCHLINKS: KEEP prev={0} new_links=0 "
+              "(пустая линковка — перезапись отменена)".format(prev_count))
+        return
     match_links.write_links(links_path, links)
     st = match_links.armed_stats(links)
     print("MATCHLINKS: matches={0} links={1} both_sided={2}".format(
