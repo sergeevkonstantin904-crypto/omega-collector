@@ -139,10 +139,11 @@ K3.5 4B-fix6 (последняя итерация по Polymarket):
         + по ПЕРВОМУ неразрешённому рынку: "POLY-LIVE-MKT: question=...
         outcomes=... outcomePrices=... bestBid=... bestAsk=...
         clobTokenIds(первые 40 символов)".
-     d) если по всем офсетам живых игр нет — "POLY-LIVE: none-in-350".
-        ВЫВОД (финальный вердикт fix6): тег nba исчерпан (167 событий,
-        живых игр нет) — игры недоступны в бесплатном Gamma-фиде,
-        фьючерсы — отдельная задача 0.7.
+     d) если по всем офсетам живых игр нет — "POLY-LIVE: none-in-N",
+        N — фактическое число просмотренных событий (fix7b: вместо
+        константы "350"). ВЫВОД (финальный вердикт fix6): тег nba
+        исчерпан (167 событий, живых игр нет) — игры недоступны в
+        бесплатном Gamma-фиде, фьючерсы — отдельная задача 0.7.
 
 K3.5 4B-fix7 (техобслуживание):
   1) Ротация heartbeat: при записи в HEARTBEAT_PATH перед append —
@@ -161,6 +162,18 @@ K3.5 4B-fix7 (техобслуживание):
      _poly_report_live_hits НЕ удаляются (пригодятся для 0.7 —
      фьючерсы Polymarket; фильтр зовётся всегда).
   4) Всё прочее не тронуто.
+
+K3.5 4B-fix7b (2026-12-22, вторая приёмка):
+  1) N1 FIX: ротация heartbeat — архив heartbeat-YYYY-MM.jsonl.gz
+     теперь ПОПОЛНЯЕТСЯ: текущее содержимое файла дописывается как
+     НОВЫЙ gzip-member в существующий архив (multi-member append),
+     а не перезаписывает его. Вторая ротация в том же месяце больше
+     НЕ теряет первый архив. Валидатор читает последний файл по
+     текущему имени — не затронут.
+  2) N9 FIX: "KALSHI-GAME-COUNT" печатается один раз за прогон
+     (дубль "0" при markets=0 убран); "POLY-LIVE: none-in-N" — N
+     вычисляется из числа просмотренных событий.
+  3) Полевой парсер (ESPN moneyline, Kalshi mapping) НЕ тронут.
 
 K3.5 A1-fix (персистентность связок):
   save_link(match_key, match_id) — append в data/match_links.jsonl
@@ -181,8 +194,8 @@ Z2-patch (2026-12-21):
 Пишет:
   data/odds_log.jsonl        (SHA-цепочка, resolution_seconds=300)
   data/heartbeat.jsonl       (append, без цепочки; ротация >5000 строк
-                              в heartbeat-YYYY-MM.jsonl.gz; Z2-patch:
-                              + source_metrics)
+                              в heartbeat-YYYY-MM.jsonl.gz, N1: append
+                              multi-member; Z2-patch: + source_metrics)
   data/raw/YYYY-MM-DD.jsonl.gz (multi-member gzip append, сырые ответы;
                               троттлинг 1 раз в час на (source,date))
   data/raw_tracker.json      (last_ts по {source}|{date}; чистка >7 дней)
@@ -841,6 +854,7 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
       KALSHI-DATE-MISMATCH {ticker}: sched={d} ticker={date_iso}
     fix5: fallback /series?limit=1000 УДАЛЁН; при markets==0 —
     "KALSHI-GAME-COUNT: 0 (no markets)" и return 0.
+    fix7b (N9): печать KALSHI-GAME-COUNT — ровно одна за прогон.
     step4-fix: дата тикера — ET, окно расписания — UTC; дизамбигуация
     по {date_iso, date_iso+1д} через _find_schedule_matches_all.
     K3.5 A1-fix: при привязке пишется связка save_link(mk, match_id).
@@ -856,10 +870,11 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
     except Exception as exc:
         print("KALSHI-GAME-COUNT: fetch-failed {0!r}".format(exc))
         markets = []
-    print("KALSHI-GAME-COUNT: {0}".format(len(markets)))
     if not markets:
+        # fix7b (N9): одна строка вместо двух (count + "no markets")
         print("KALSHI-GAME-COUNT: 0 (no markets)")
         return 0
+    print("KALSHI-GAME-COUNT: {0}".format(len(markets)))
     written = 0
     skipped = 0
     unknown_tricodes = 0
@@ -1044,10 +1059,9 @@ def _poly_nba_probe(markets: List[Dict], printed_flags: Dict,
 
     Фильтр живых игр окна — _poly_filter_games (дата в schedule_dates
     + неразрешённый первый рынок). До 5 POLY-LIVE-HIT + POLY-LIVE-MKT.
-    Если по всем офсетам живых игр нет — "POLY-LIVE: none-in-350".
-    ФИНАЛЬНЫЙ ВЕРДИКТ (fix6): тег nba исчерпан (167 событий, живых игр
-    нет) — игры недоступны в бесплатном Gamma-фиде, фьючерсы —
-    отдельная задача 0.7.
+    Если по всем офсетам живых игр нет — "POLY-LIVE: none-in-N", где
+    N — фактическое число просмотренных событий (fix7b: вместо
+    константы "350").
     Всё под одним флагом printed_flags["poly_nba"] (один раз за прогон).
     """
     if printed_flags.get("poly_nba"):
@@ -1075,7 +1089,8 @@ def _poly_nba_probe(markets: List[Dict], printed_flags: Dict,
     if hits:
         _poly_report_live_hits(hits)
     else:
-        print("POLY-LIVE: none-in-350")
+        # fix7b: фактическое число просмотренных событий
+        print("POLY-LIVE: none-in-{0}".format(len(all_events)))
     print("POLY: got {0}".format(len(markets)))
 
 
@@ -1193,7 +1208,8 @@ def _sched_norm_line(sched_rows: List[Dict]) -> str:
     return "SCHED_NORM: " + ", ".join(sorted(norms))
 
 
-# ---- fix7: ротация heartbeat (>5000 строк -> heartbeat-YYYY-MM.jsonl.gz) ----
+# ---- fix7/fix7b: ротация heartbeat (>5000 строк ->
+#      heartbeat-YYYY-MM.jsonl.gz, N1: multi-member append) ----
 
 def _heartbeat_month(path: str) -> str:
     """Месяц для имени архива: из ts первой строки файла, иначе
@@ -1222,6 +1238,10 @@ def _heartbeat_rotate_if_needed(path: str) -> None:
     нём превышает HEARTBEAT_ROTATE_LINES (5000): сжать текущий файл в
     heartbeat-YYYY-MM.jsonl.gz (gzip) и начать новый пустой файл.
     Сжатие — только при достижении порога, не каждый раз.
+    fix7b (N1): если архив месяца УЖЕ существует — текущий файл
+    дописывается в него как НОВЫЙ gzip-member (multi-member append),
+    архив не перезаписывается. Вторая ротация в том же месяце не
+    теряет первый архив.
     Валидатор validate_odds_store.py не трогается (читает только
     последний файл по текущему имени).
     """
@@ -1236,10 +1256,19 @@ def _heartbeat_rotate_if_needed(path: str) -> None:
         return
     month = _heartbeat_month(path)
     archive = os.path.join(DATA_DIR, "heartbeat-{0}.jsonl.gz".format(month))
-    # gzip-сжать текущий файл (multi-member допустим; пишем одним членом)
     tmp_gz = archive + ".tmp." + str(os.getpid())
     try:
-        with open(path, "rb") as src, gzip.open(tmp_gz, "wb") as dst:
+        # fix7b (N1): если архив уже есть — копируем его во временный
+        # файл, затем дописываем текущий файл как новый gzip-member.
+        if os.path.exists(archive):
+            with open(archive, "rb") as src_a, open(tmp_gz, "wb") as dst_a:
+                while True:
+                    chunk = src_a.read(65536)
+                    if not chunk:
+                        break
+                    dst_a.write(chunk)
+        # "ab" = append нового gzip-member (мультичленный архив)
+        with gzip.open(tmp_gz, "ab") as dst, open(path, "rb") as src:
             while True:
                 chunk = src.read(65536)
                 if not chunk:
@@ -1261,7 +1290,7 @@ def _heartbeat_rotate_if_needed(path: str) -> None:
     except OSError as exc:
         print("HEARTBEAT-ROTATE: reset-failed {0!r}".format(exc))
         return
-    print("HEARTBEAT-ROTATE: lines={0} -> {1}".format(
+    print("HEARTBEAT-ROTATE: lines={0} -> {1} (append)".format(
         n, os.path.basename(archive)))
 
 
