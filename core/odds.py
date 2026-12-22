@@ -20,6 +20,11 @@ _NON_ALNUM_RE ([^0-9a-z]+) вырезал кириллицу до трансли
 никогда не применялась ("Вашингтон" -> ""), и "" == "" находило
 первую строку расписания (все MATCHKEY указывали на один матч).
 
+BACKFILL (2026-12-22): price_class допускает "observed" И "backfill".
+"backfill" — только для z2_backfill_espn.py (исторические open/close
+ESPN, ts синтетический: open=kickoff, close=kickoff+60с). Основной
+контур (odds_collect) продолжает писать только "observed".
+
 ОГРАНИЧЕНИЯ СРЕДЫ (фиксируются в коде и в логе, не скрываются):
   - GitHub Actions не даёт интервал короче 5 минут: resolution_seconds=300
     в каждой строке odds_log и в heartbeat; каденс 60–120 с недостижим —
@@ -27,8 +32,6 @@ _NON_ALNUM_RE ([^0-9a-z]+) вырезал кириллицу до трансли
   - betDelay/suspendReason в бесплатных фидах отсутствуют: пишутся null,
     field_source="api_absent"; поля из схемы НЕ опускаются (молчаливая
     подмена запрещена); заполнятся при Betfair Stream (план 0.7).
-  - price_class только "observed" (гвард: иное -> ValidationError);
-    архивный кэф сюда не пишется никогда (§3.11).
   - ESPN moneyline приходит в американском формате: конвертация в
     десятичный при записи odds_log; в raw сохраняется сырой ответ.
 """
@@ -46,6 +49,11 @@ from core import schema
 GENESIS = schema.GENESIS
 SCHEMA_VERSION = 1
 RESOLUTION_SECONDS = 300
+
+# BACKFILL: допустимые price_class. "backfill" — только исторический
+# ESPN-бэкфилл (z2_backfill_espn.py); append_odds основного контура
+# продолжает требовать "observed" через явный аргумент вызывающего.
+_PRICE_CLASSES = ("observed", "backfill")
 
 # Токены-суффиксы названия команды, удаляемые как отдельные слова
 # (без регистра). Нужны будущим таргетам (футбол/снукер); в NBA не
@@ -160,10 +168,10 @@ def _check_odds_row(row: Dict) -> None:
     missing = [k for k in _ODDS_PAYLOAD_KEYS if k not in row]
     if missing:
         raise schema.ValidationError("missing fields: {0}".format(missing))
-    if row.get("price_class") != "observed":
+    if row.get("price_class") not in _PRICE_CLASSES:  # BACKFILL
         raise schema.ValidationError(
-            "price_class must be 'observed', got {0!r}".format(
-                row.get("price_class")))
+            "price_class must be one of {0}, got {1!r}".format(
+                _PRICE_CLASSES, row.get("price_class")))
     ts = row.get("ts") or ""
     if not re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$", ts):
         raise schema.ValidationError("bad ts: {0!r}".format(ts))
@@ -220,7 +228,7 @@ def validate_odds(path: str) -> List[str]:
         if missing:
             errors.append("row {0}: missing {1}".format(i, missing))
             continue
-        if row.get("price_class") != "observed":
+        if row.get("price_class") not in _PRICE_CLASSES:  # BACKFILL
             errors.append("row {0}: price_class={1!r}".format(
                 i, row.get("price_class")))
         ts = row.get("ts") or ""
