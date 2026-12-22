@@ -209,6 +209,16 @@ K3.5 4B-fix9 (2026-12-22, честный счётчик KALSHI-MAP):
   Диагностика KALSHI-MAP дополнена rematch_resolved=R.
   Затронута только _kalshi_series_probe. Всё прочее не тронуто.
 
+K3.5 4B-fix10 (2026-12-22, чистка tipoffs):
+  save_tipoff вызывается ТОЛЬКО при успешной линковке к строке
+  расписания (srow is not None). Раньше tipoffs.jsonl пополнялся
+  и UNLINKED-событиями с ESPN-синтезированным match_key — эти
+  записи closing_line не использует (шум, несогласованный с
+  расписанием). Уже записанные UNLINKED-строки в tipoffs.jsonl
+  не удаляются (append-only политика) — вреда от них нет, но и
+  новых не будет.
+  Затронута только _extract_espn_odds. Всё прочее не тронуто.
+
 K3.5 A1-fix (персистентность связок):
   save_link(match_key, match_id) — append в data/match_links.jsonl
   с dedup по match_key (файл читается при старте модуля). Вызовы
@@ -234,7 +244,8 @@ Z2-patch (2026-12-21):
                               троттлинг 1 раз в час на (source,date))
   data/raw_tracker.json      (last_ts по {source}|{date}; чистка >7 дней)
   data/match_links.jsonl     (A1: match_key -> match_id)
-  data/tipoffs.jsonl         (Z2-patch: match_key -> время старта ESPN)
+  data/tipoffs.jsonl         (Z2-patch: match_key -> время старта ESPN,
+                              fix10: только линкованные матчи)
   data/health_odds.jsonl     (журнал odds-контура, НЕ data/health.jsonl —
                               отдельный, чтобы не было гонки с collect)
 Окно дат — по data/schedule.jsonl (уникальные даты kickoff).
@@ -435,7 +446,8 @@ def save_tipoff(match_key: str, kickoff_raw: str) -> None:
     """Z2-patch: пишет {match_key, tipoff} в data/tipoffs.jsonl.
     kickoff_raw — строка ESPN (ISO с Z), closing_line.py парсит её как есть.
     Дедуп по match_key: первое записанное значение канонично (перенос
-    матча не обновит время — осознанное упрощение)."""
+    матча не обновит время — осознанное упрощение).
+    fix10: вызывается только для линкованных матчей (см. докстринг)."""
     if not match_key or not kickoff_raw:
         return
     if match_key in _TIPOFFS_SEEN:
@@ -834,6 +846,7 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
             mk = odds_mod.match_key_from_schedule_row(srow)
             print("MATCHKEY {0} <-> {1}".format(mk, srow.get("match_id")))
             save_link(mk, srow.get("match_id"))  # K3.5 A1-fix
+            save_tipoff(mk, kickoff)  # Z2-patch; fix10: только линкованные
         else:
             nm = _find_schedule_match(sched_rows, home_espn, away_espn)
             if nm is not None:
@@ -849,7 +862,8 @@ def _extract_espn_odds(body, date: str, sched_rows: List[Dict],
             mk = odds_mod.match_key("NBA", kickoff,
                                     _ru_alias(home_espn),
                                     _ru_alias(away_espn))
-        save_tipoff(mk, kickoff)  # Z2-patch: время старта для клоузинга
+            # fix10: tipoff для UNLINKED не пишется — ключ не согласован
+            # с расписанием, closing_line его не использует (шум).
         odds_list = comp.get("odds") or []
         if not odds_list:
             diag["absent"] += 1
