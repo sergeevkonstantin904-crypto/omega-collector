@@ -28,6 +28,13 @@ jobs:
             echo "requirements.txt missing or empty — fallback to bare numpy"
             pip install numpy
           fi
+      - name: Validate odds store (gate)
+        run: |
+          if [ -f validate_odds_store.py ]; then
+            python validate_odds_store.py
+          else
+            echo "WARN: validate_odds_store.py missing — gate not wired"
+          fi
       - name: Run closing line register
         run: python closing_line.py
       - name: Run fdate audit (advisory)
