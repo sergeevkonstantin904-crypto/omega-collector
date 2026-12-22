@@ -10,8 +10,9 @@
 data/translit_pending.txt (кириллические имена без соответствия),
 data/availability.jsonl (проекция на контракт ядра R8.4 K5.3, полная перезапись),
 data/schedule.jsonl (K3.4: расписание будущих матчей, полная перезапись),
-data/match_links.jsonl (K3.3: связка availability-записей с расписанием;
-K3.3-guard: пустой результат линковки НЕ затирает непустой файл).
+data/match_links.jsonl (K3.3: MERGE — существующие строки сохраняются,
+новые добавляются с дедупом; файл разделяют два продюсера:
+cron-odds пишет match_key->match_id, collect — dedup_key->match_id).
 """
 from __future__ import annotations
 
@@ -50,7 +51,11 @@ SCHEDULE_HEADERS = {
     "Accept": "application/json,*/*;q=0.8",
     "Connection": "close",
 }
-SCHEDULE_DAYS_AHEAD = 7  # сегодня..+7 — закрыть KALSHI-SKIP/UNLINKED по краям окна
+# K3.4-fix6: окно 9 дней (было 7). ESPN фильтрует по ET-дате: вечерние
+# матчи ET-даты D лежат в UTC D+1, поэтому окно today..+7 покрывало
+# только до ~UTC D+8; крайние матчи уходили в UNLINKED (лог cron-odds:
+# "ESPN 2026-12-30 ... UNLINKED"). today..+9 закрывает ET-хвост.
+SCHEDULE_DAYS_AHEAD = 9
 FIXTURE_DIR = os.path.join(BASE, "fixtures")
 
 FIXTURE_SOURCE = {
@@ -220,6 +225,20 @@ def _refresh_schedule() -> None:
 
 
 def _link_and_write(avail_path: str, data_dir: str) -> None:
+    """K3.3-merge: MERGE вместо полной перезаписи.
+
+    Файл match_links.jsonl разделяют два продюсера с разными форматами:
+      - cron-odds (odds_collect.save_link) аппендит связки
+        match_key -> match_id (хэши кэфов, нужны armed_prepare);
+      - collect (эта функция) пишет связки dedup_key -> match_id
+        (новости -> матч).
+    Полная перезапись затирала бы чужой формат (ночь «вечером 57,
+    утром 0» — это перезапись пустым прогоном collect). Теперь:
+    существующие строки сохраняются как есть, новые новостные связки
+    добавляются с дедупом по (dedup_key, match_id, side). Пустой
+    результат линковки не затирает непустой файл и не создаёт
+    пустого файла. Запись — атомарная (tmp + os.replace).
+    """
     schedule_path = os.path.join(data_dir, "schedule.jsonl")
     links_path = os.path.join(data_dir, "match_links.jsonl")
     sched = match_links.load_schedule(schedule_path)
@@ -228,22 +247,47 @@ def _link_and_write(avail_path: str, data_dir: str) -> None:
         with open(avail_path, encoding="utf-8") as fh:
             avail_rows = [json.loads(line) for line in fh if line.strip()]
     links = match_links.link_records(avail_rows, sched)
-    # K3.3-guard: пустой результат линковки не затирает непустую копилку.
-    # Один сбойный прогон (сеть, пустой парс источников) не должен стирать
-    # накопленные линки: считаем строки существующего файла и при
-    # links=0 при prev>0 пропускаем запись с отчётом в лог.
-    prev_count = 0
+
+    existing: List[str] = []
     if os.path.exists(links_path):
         with open(links_path, encoding="utf-8") as fh:
-            prev_count = sum(1 for line in fh if line.strip())
-    if not links and prev_count > 0:
-        print("MATCHLINKS: KEEP prev={0} new_links=0 "
-              "(пустая линковка — перезапись отменена)".format(prev_count))
-        return
-    match_links.write_links(links_path, links)
-    st = match_links.armed_stats(links)
-    print("MATCHLINKS: matches={0} links={1} both_sided={2}".format(
-        st["matches"], len(links), st["both_sided"]))
+            existing = [line.rstrip("\n") for line in fh if line.strip()]
+
+    seen_keys = set()
+    parsed = []
+    for raw in existing:
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        parsed.append(d)
+        seen_keys.add((d.get("dedup_key", ""), d.get("match_id", ""),
+                       d.get("side", "")))
+        seen_keys.add((d.get("match_key", ""), d.get("match_id", ""), ""))
+    kept = len(existing)
+    new_added = 0
+    for l in links:
+        key = (l.get("dedup_key", ""), l.get("match_id", ""),
+               l.get("side", ""))
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        existing.append(json.dumps(l, ensure_ascii=False, sort_keys=True))
+        new_added += 1
+
+    os.makedirs(os.path.dirname(links_path) or ".", exist_ok=True)
+    tmp_path = links_path + ".tmp." + str(os.getpid())
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        for raw in existing:
+            fh.write(raw + "\n")
+    os.replace(tmp_path, links_path)
+
+    st = match_links.armed_stats(parsed)
+    print("MATCHLINKS: kept={0} new={1} total={2} matches={3} "
+          "both_sided={4}".format(kept, new_added, len(existing),
+                                  st["matches"], st["both_sided"]))
 
 
 def run_demo(root: str = BASE) -> Dict:
