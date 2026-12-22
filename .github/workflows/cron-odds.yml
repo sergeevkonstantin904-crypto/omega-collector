@@ -2,7 +2,7 @@ name: cron-odds
 on:
   workflow_dispatch:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "*/5 * * * *"   # СВЕРИ с текущим файлом — если расписание другое, поправь только эту строку
 
 permissions:
   contents: write
@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  cron-odds:
+  odds:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -20,24 +20,28 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Load FBref results
+      - name: Install deps (pinned via requirements.txt)
+        run: |
+          if [ -f requirements.txt ] && [ -s requirements.txt ]; then
+            pip install -r requirements.txt
+          else
+            pip install numpy
+          fi
+      - name: Load soccer results
         run: python results_load.py
       - name: Load NBA results
         run: python results_nba_load.py
-      - name: Build ARMED universe
+      - name: Build armed universe
         run: python armed_prepare.py
-      - name: Run odds collector
-        env:
-          ENABLE_KALSHI: "1"
-          ENABLE_POLYMARKET: "1"
+      - name: Collect odds
         run: python odds_collect.py
       - name: Validate odds store
         run: python validate_odds_store.py
-      - name: Commit odds data
+      - name: Commit artifacts
         run: |
           git config user.name "omega-collector-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add data/ 2>/dev/null || true
+          git add data/ outputs/
           if git diff --cached --quiet; then
             echo "no changes to commit"
             exit 0
@@ -47,15 +51,40 @@ jobs:
           for attempt in 1 2 3; do
             if git fetch origin main; then
               if git rebase origin/main; then
-                if git push origin HEAD:main; then
-                  echo "PUSH-OK (attempt $attempt)"
+                if git push; then
+                  echo "push ok (attempt $attempt)"
+                  ok=1
+                  break
+                fi
+              fi
+            fi
+            # CONFLICT-UNION: rebase упал на append-only файлах —
+            # две ветви добавляли строки в конец, берём ОБЕ (union),
+            # снимаем маркеры конфликтов и продолжаем rebase.
+            conflicted=$(git diff --name-only --diff-filter=U || true)
+            if [ -n "$conflicted" ]; then
+              echo "REBASE-CONFLICT files: $conflicted — resolving by union"
+              for f in $conflicted; do
+                if [ -f "$f" ]; then
+                  # удалить строки-маркеры конфликтов; обе ветви остаются
+                  sed -i '/^<<<<<<< /d; /^=======$/d; /^>>>>>>> /d' "$f"
+                  git add "$f"
+                fi
+              done
+              if git -c core.editor=true rebase --continue; then
+                echo "rebase continued after union resolve"
+                if git push; then
+                  echo "push ok after union (attempt $attempt)"
                   ok=1
                   break
                 fi
               else
+                echo "rebase --continue failed (attempt $attempt)"
                 git rebase --abort
-                echo "REBASE-CONFLICT (attempt $attempt), retry in 10s"
               fi
+            else
+              echo "no conflicted files — rebase failed for another reason"
+              git rebase --abort
             fi
             sleep 10
           done
