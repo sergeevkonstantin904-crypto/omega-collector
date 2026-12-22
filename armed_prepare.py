@@ -8,14 +8,14 @@
 #   ts ("1700000000") теперь парсится как epoch (консистентно с
 #   closing_line v4); счётчик ts_unparseable сохранён.
 # v2.2 (2026-12-22): JOIN-FIX — хеш->слаг резолвится также из
-#   data/schedule.jsonl (каждая строка несёт match_key и match_id).
-#   Причина: match_links.jsonl пополнялся только когда матч был в
-#   окне расписания текущего прогона odds_collect, поэтому линки
-#   покрывают только будущие матчи (23.12-01.01), а completed-матчи
-#   10-21.12 с живыми кэфами остались без линков — join давал 0.
-#   Приоритет: match_links.jsonl не перезаписывается, schedule
-#   ДОПОЛНЯЕТ недостающие. Диагностика: ARMED-SCHED-MAP, разбивка
-#   ARMED-JOIN по лигам.
+#   data/schedule.jsonl (match_links покрывал только окно текущего
+#   прогона, исторические матчи 10-21.12 остались без линков).
+# v2.2.1 (2026-12-22): FIX — load_links возвращает кортеж из 4 значений
+#   (в v2.2 по ошибке возвращался только links -> ValueError: too many
+#   values to unpack). Плюс ARMED-DEBUG sched sample: из прогона видно
+#   added_from_schedule=0 no_key_rows=71 — строки schedule.jsonl не
+#   содержат валидного 40-hex match_key; образец строки печатается для
+#   диагностики реального формата.
 import json
 import os
 import re
@@ -116,9 +116,11 @@ def load_links():
 
     v2.2: источник 1 — match_links.jsonl (как раньше); источник 2 —
     schedule.jsonl (match_key -> match_id), ДОПОЛНЯЕТ недостающие
-    (перезапись существующих не делаем: линки-файл приоритетен как
-    единственный источник для UNLINKED-ключей ESPN).
-    Возвращает (links, n_from_links, n_from_sched, n_sched_skipped_no_key).
+    (match_links приоритетен).
+    v2.2.1: возвращает кортеж (links, n_from_links, n_from_sched,
+    n_sched_no_key). Если из расписания не добран ни один ключ —
+    печатается образец первой строки schedule (ARMED-DEBUG sched
+    sample) с обрезкой полей до 120 символов каждое.
     """
     links = {}
     n = 0
@@ -142,10 +144,14 @@ def load_links():
     # v2.2: schedule.jsonl как второй источник хеш->слаг
     n_from_sched = 0
     n_sched_no_key = 0
+    sched_sample = None
     if os.path.exists(SCHED_FILE):
-        for r in load_jsonl(SCHED_FILE):
+        sched_rows = load_jsonl(SCHED_FILE)
+        for r in sched_rows:
             if not isinstance(r, dict):
                 continue
+            if sched_sample is None:
+                sched_sample = r
             h = find_hash_key(r)
             s = find_slug(r)
             if not h:
@@ -154,13 +160,17 @@ def load_links():
             if h not in links and s:
                 links[h] = s
                 n_from_sched += 1
-    if os.path.exists(SCHED_FILE):
         print(f"ARMED-SCHED-MAP: added_from_schedule={n_from_sched} "
-              f"no_key_rows={n_sched_no_key}")
+              f"no_key_rows={n_sched_no_key} total_sched={len(sched_rows)}")
+        if sched_sample is not None and n_from_sched == 0:
+            fields = {k: str(v)[:120]
+                      for k, v in list(sched_sample.items())[:12]}
+            print(f"ARMED-DEBUG sched sample (fields up to 12, "
+                  f"truncated): {json.dumps(fields, ensure_ascii=False)}")
     else:
         print("ARMED-SCHED-MAP: schedule.jsonl отсутствует (fallback "
               "не выполнен)")
-    return links
+    return (links, n_from_links, n_from_sched, n_sched_no_key)
 
 
 def odds_index():
