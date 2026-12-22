@@ -110,7 +110,8 @@ K3.5 4B-step4 (KALSHI MAPPING + Polymarket разведка игр, одна и�
         "away". Каждая строка odds_log пишется по своей паре
         рынок+сторона.
      f) диагностика один раз за прогон:
-        "KALSHI-MAP: written=N skipped=M unknown_tricodes=K mismatches=C".
+        "KALSHI-MAP: written=N skipped=M unknown_tricodes=K mismatches=C
+         date_skips=D".
   2) POLYMARKET — разведка игр внутри тега (один раз за прогон).
   3) ESPN, sources_ok, heartbeat, raw-троттлинг, SHA-цепочка — не
      тронуты.
@@ -140,10 +141,10 @@ K3.5 4B-fix6 (последняя итерация по Polymarket):
         outcomes=... outcomePrices=... bestBid=... bestAsk=...
         clobTokenIds(первые 40 символов)".
      d) если по всем офсетам живых игр нет — "POLY-LIVE: none-in-N",
-        N — фактическое число просмотренных событий (fix7b: вместо
-        константы "350"). ВЫВОД (финальный вердикт fix6): тег nba
-        исчерпан (167 событий, живых игр нет) — игры недоступны в
-        бесплатном Gamma-фиде, фьючерсы — отдельная задача 0.7.
+        N — фактическое число просмотренных событий (fix7b). ВЫВОД
+        (финальный вердикт fix6): тег nba исчерпан (167 событий, живых
+        игр нет) — игры недоступны в бесплатном Gamma-фиде, фьючерсы —
+        отдельная задача 0.7.
 
 K3.5 4B-fix7 (техобслуживание):
   1) Ротация heartbeat: при записи в HEARTBEAT_PATH перед append —
@@ -165,15 +166,25 @@ K3.5 4B-fix7 (техобслуживание):
 
 K3.5 4B-fix7b (2026-12-22, вторая приёмка):
   1) N1 FIX: ротация heartbeat — архив heartbeat-YYYY-MM.jsonl.gz
-     теперь ПОПОЛНЯЕТСЯ: текущее содержимое файла дописывается как
-     НОВЫЙ gzip-member в существующий архив (multi-member append),
-     а не перезаписывает его. Вторая ротация в том же месяце больше
-     НЕ теряет первый архив. Валидатор читает последний файл по
-     текущему имени — не затронут.
-  2) N9 FIX: "KALSHI-GAME-COUNT" печатается один раз за прогон
-     (дубль "0" при markets=0 убран); "POLY-LIVE: none-in-N" — N
-     вычисляется из числа просмотренных событий.
-  3) Полевой парсер (ESPN moneyline, Kalshi mapping) НЕ тронут.
+     ПОПОЛНЯЕТСЯ новым gzip-member (multi-member append), а не
+     перезаписывается. Вторая ротация в месяце не теряет первый архив.
+  2) N9 FIX: "KALSHI-GAME-COUNT" печатается один раз за прогон;
+     "POLY-LIVE: none-in-N" — N вычисляется из числа событий.
+  3) Полевой парсер (ESPN moneyline) НЕ тронут.
+
+K3.5 4B-fix7c (2026-12-22, fix live-блоаута POR-BKN):
+  KALSHI-DATE-SKIP: в _kalshi_series_probe fallback "srow = matches[0]"
+  УДАЛЁН. Если ни одна строка расписания не попадает в окно
+  {дата тикера, +1 день} — тикер СКИПАЕТСЯ со счётчиком date_skips и
+  печатью "KALSHI-DATE-SKIP {ticker}". Раньше тикер игры 21.12 (live,
+  POR-BKN) молча привязывался к будущей игре 30.12 (те же команды в
+  расписании), и live-цены разгромного матча (76ц -> 2ц за два тика)
+  загрязняли серию будущего матча. Исторический мусор чистит
+  consumer-side: closing_line v4.4 (fdate-фильтр, tolerance 1 день
+  под сдвиг ESPN ET/UTC). SHA-цепочка append-only — записи из истории
+  не удаляются.
+  Всё прочее (ESPN moneyline, A1, Z2-patch, троттлинг, ротация) — не
+  тронуто.
 
 K3.5 A1-fix (персистентность связок):
   save_link(match_key, match_id) — append в data/match_links.jsonl
@@ -849,12 +860,20 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
     Один раз за прогон. Возвращает число записанных строк (или None,
     если probe уже выполнялся). Диагностика:
       KALSHI-MAP: written=N skipped=M unknown_tricodes=K mismatches=C
+                  date_skips=D
       KALSHI-SKIP {ticker}: outside schedule window
       KALSHI-UNKNOWN-TRICODE: XXX
       KALSHI-DATE-MISMATCH {ticker}: sched={d} ticker={date_iso}
+      KALSHI-DATE-SKIP {ticker}: sched-first={d} ticker={date_iso}
     fix5: fallback /series?limit=1000 УДАЛЁН; при markets==0 —
     "KALSHI-GAME-COUNT: 0 (no markets)" и return 0.
     fix7b (N9): печать KALSHI-GAME-COUNT — ровно одна за прогон.
+    fix7c: fallback "srow = matches[0]" УДАЛЁН — тикер, чья дата не
+    попадает в окно {date_iso, date_iso+1д} ни для одной строки
+    расписания, СКИПАЕТСЯ (KALSHI-DATE-SKIP, счётчик date_skips),
+    а не привязывается к чужой игре. Прецедент: live-игра POR-BKN
+    21.12 (тикер KXNBAGAME-26DEC21PORBKN-*) привязалась к будущей
+    игре 30.12 и залила её серию live-ценами.
     step4-fix: дата тикера — ET, окно расписания — UTC; дизамбигуация
     по {date_iso, date_iso+1д} через _find_schedule_matches_all.
     K3.5 A1-fix: при привязке пишется связка save_link(mk, match_id).
@@ -879,6 +898,7 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
     skipped = 0
     unknown_tricodes = 0
     mismatches = 0
+    date_skips = 0  # fix7c
     for m in markets:
         ticker = m.get("ticker") or ""
         parsed = _parse_kalshi_ticker(ticker)
@@ -917,7 +937,16 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
                 srow = r
                 break
         if srow is None:
-            srow = matches[0]
+            # fix7c: fallback matches[0] УДАЛЁН. Тикер вне окна даты
+            # расписания не привязывается к чужой игре — live-цены
+            # прошедшего матча не попадают в серию будущего.
+            date_skips += 1
+            print("KALSHI-DATE-SKIP {0}: sched-first={1} ticker={2}".format(
+                ticker,
+                odds_mod._date_iso(matches[0].get("kickoff") or ""),
+                date_iso))
+            continue
+        if srow is not matches[0] and len(matches) > 1:
             mismatches += 1
             d = odds_mod._date_iso(srow.get("kickoff") or "")
             print("KALSHI-DATE-MISMATCH {0}: sched={1} ticker={2}".format(
@@ -959,8 +988,8 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
         written += 1
         stats["odds_rows"] += 1
     print("KALSHI-MAP: written={0} skipped={1} unknown_tricodes={2} "
-          "mismatches={3}".format(written, skipped, unknown_tricodes,
-                                  mismatches))
+          "mismatches={3} date_skips={4}".format(
+              written, skipped, unknown_tricodes, mismatches, date_skips))
     return written
 
 
