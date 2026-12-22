@@ -1,39 +1,45 @@
 #!/usr/bin/env python3
-"""z2_backfill_espn.py — бэкфилл ESPN open/close для исторических матчей NBA.
+"""z2_backfill_espn.py v2 — бэкфилл ESPN close/open для исторических
+матчей NBA через summary/pickcenter.
 
-Зачем: результаты 10-21.12 есть (results_nba.jsonl, 93 матча), кэфов нет —
-сбор odds_collect начался, когда эти игры уже прошли, и окно расписания
-сдвинулось на будущее. ARMED-JOIN по ним невозможен без кэфов.
+v2 (2026-12-22, по probe-espn-summary):
+  Probe подтвердил: ESPN summary (pickcenter, провайдер DraftKings)
+  ХРАНИТ moneyLine завершённых матчей, тогда как scoreboard поле odds
+  для прошедших игр удаляет (v1 дала no_odds=93 при matched=93).
 
-Что делает:
-  1) собирает ET-даты целевого периода из results_nba.jsonl
-     (UTC-kickoff D и D-1 — ESPN scoreboard датируется по ET);
-  2) state-файл data/backfill_state.json: каждая ET-дата фетчится ОДИН
-     раз (cron каждые 5 минут — без state это 26 фетчей на прогон);
-  3) для каждого события ESPN: команды -> ALIAS_EN_RU -> norm_team ->
-     строгий матч по (home, away) + дата в пределах ±1 дня от kickoff
-     results; перестановка команд НЕ принимается (swap-риск);
-  4) moneyline: live-структура o['moneyline'] {home/away: {close, open}}
-     даёт и open, и close; fallback homeTeamOdds.moneyLine — только
-     текущая цена (трактуется как close, последняя известная);
-  5) записи в data/backfill_odds.jsonl через core.odds.append_odds
-     (SHA-цепочка, price_class="backfill"), по два снапшота на сторону:
-     open ts = kickoff, close ts = kickoff + 60с — СИНТЕТИЧЕСКИЙ ts
-     (реального времени тика у бэкфилла нет; честность несёт
-     price_class="backfill"). Разнос в 60с нужен, чтобы тики легли в
-     один день и не слились в один tick. Если доступен только один
-     ценовой уровень (close=OFF), он пишется на close_ts как последняя
-     известная цена. market_status всегда "open": бэкфилл — запись
-     букмекера, а не live-статус рынка;
-  6) связки {match_key, match_id} дозаписываются в
-     data/match_links.jsonl с дедупом — это закрывает ARMED-JOIN
-     исторических матчей (armed_prepare v2.3 резолвит по links);
-  7) tipoffs для бэкфилла НЕ пишутся: closing_line с tipoff обрежет
-     серию до одного тика (close-окно), move станет нулевым.
-     closing_line.py изменений не требует: его глоб
-     data/*odds*.jsonl подхватывает backfill_odds.jsonl автоматически.
+  Что изменилось против v1:
+  1) Источник кэфов — summary?event={id} (pickcenter[0]) для каждого
+     события scoreboard прошедшей даты.
+  2) STATE V2: ключи дат получают префикс "summary|" — пометки v1
+     (без префикса) игнорируются, все 13 дат перепрашиваются. Если и
+     summary-версия когда-нибудь выйдет из строя — новый префикс снова
+     сбросит state.
+  3) source_feed_id = "summary/{et_date}/{event_id}" — fdate для
+     closing_line (parse_date_from_slug берёт первые 8 цифр) будет
+     ET-датой, как и задумано; чистый event id дал бы ложные 8 цифр.
+  4) Цены: pickcenter[0]["homeTeamOdds"]["moneyLine"] /
+     ["awayTeamOdds"]["moneyLine"] — КЛОУЗ (финальная) линия. Если
+     pickcenter[0]["moneyline"] — live-структура
+     {home/away: {close: {odds}, open: {odds}}} — извлекаются ОБА
+     уровня (open+close, два тика: open ts=kickoff, close ts=kickoff+60с).
+     Иначе — один клоуз-тик на ts=kickoff+60с (последняя известная
+     цена). market_status всегда "open" (запись букмекера, не live-статус).
+  5) Синтетический ts (осознанное упрощение, как в v1): реального
+     времени тика у бэкфилла нет; честность несёт price_class="backfill".
+     Серия из одного тика -> move=None (не попадает в SUSPECT, это
+     честно: движения линии у нас нет по построению).
+  6) Матчинг: как в v1 — по (norm_home, norm_away) из scoreboard +
+     окно ±1 день от kickoff results; перестановка НЕ принимается.
+     Команды берутся из СКОРБОРДА (homeAway), не из summary.
+  7) Линки {match_key, match_id} дозаписываются в match_links.jsonl
+     с дедупом — ARMED-JOIN исторических матчей.
+  8) tipoffs НЕ пишутся (как в v1): closing_line с tipoff обрежет
+     серию до клоуз-тика; move нулевой/отсутствующий по построению.
+  9) Idempotent: state по датам + дедуп по (match_key, ts, side).
 
-Idempotent: state + дедуп по (match_key, ts, side) в существующем файле.
+Проблемные дат: закрытые/отменённые матчи без pickcenter — скип со
+счётчиком no_pickcenter, дата всё равно помечается обработанной (UTC
+дата не вернётся).
 """
 from __future__ import annotations
 
@@ -55,6 +61,8 @@ STATE_PATH = "data/backfill_state.json"
 
 ESPN_URL_TEMPLATE = ("https://site.api.espn.com/apis/site/v2/sports/"
                      "basketball/nba/scoreboard?dates={date}")
+SUMMARY_URL_TEMPLATE = ("https://site.api.espn.com/apis/site/v2/sports/"
+                        "basketball/nba/summary?event={eid}")
 
 HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -64,8 +72,9 @@ HEADERS = {
     "Connection": "close",
 }
 
-# Копия ALIAS_EN_RU из odds_collect.py (единая таблица разрешена,
-# вторая таблица транслита — нет; алиасы ESPN — та же таблица).
+# Алиасы ESPN displayName -> краткое русское имя как в schedule.jsonl.
+# Копия ALIAS_EN_RU из odds_collect.py (единая таблица алиасов —
+# вторая таблица транслита запрещена; алиасы ESPN — та же таблица).
 ALIAS_EN_RU = {
     "Washington Wizards": "Вашингтон",
     "Toronto Raptors": "Торонто",
@@ -104,10 +113,10 @@ def utcnow() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _fetch(url: str):
+def _fetch_json(url: str):
     req = urllib.request.Request(url, headers=HEADERS)
     with urllib.request.urlopen(req, timeout=30) as resp:
-        return resp.status, resp.read().decode("utf-8", errors="replace")
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
 
 
 def norm_espn(display: str) -> str:
@@ -126,9 +135,8 @@ def _kick_dt(s):
     return dt
 
 
-def _ml_open_close(side_obj):
-    """Live-структура ESPN moneyline: {close: {odds}, open: {odds}} ->
-    (open_val, close_val); None там, где OFF/пусто."""
+def _ml_live_open_close(side_obj):
+    """Live-структура {close: {odds}, open: {odds}} -> (open, close)."""
     if not isinstance(side_obj, dict):
         return None, None
     c = (side_obj.get("close") or {}).get("odds")
@@ -138,47 +146,25 @@ def _ml_open_close(side_obj):
     return ov, cv
 
 
-def _parse_moneyline_field(o, home_espn: str, away_espn: str):
-    """Копия логики odds_collect: строковый/плоский fallback.
-    Возвращает (h, a, status) — только текущие цены."""
-    ml = o.get("moneyline")
-    if isinstance(ml, dict):
-        if isinstance(ml.get("home"), dict) or isinstance(ml.get("away"), dict):
-            # live-структура: отдаём close (последнюю известную)
-            oh, cvh = _ml_open_close(ml.get("home"))
-            oa, cva = _ml_open_close(ml.get("away"))
-            hv = cvh if cvh is not None else oh
-            av = cva if cva is not None else oa
-            if hv is not None and av is not None:
-                return hv, av, "open"
-            return None, None, None
-        h = ml.get("home")
-        a = ml.get("away")
-        if h is not None and a is not None:
-            return h, a, "open"
-        return None, None, None
-    if isinstance(ml, str) and ml.strip():
-        parts = [p.strip() for p in ml.split(",") if p.strip()]
-        found = {}
-        for p in parts:
-            toks = p.split()
-            if len(toks) >= 2:
-                found[toks[0].upper()] = toks[-1]
-
-        def _tag(name: str) -> str:
-            words = [w for w in name.replace(".", " ").split() if w]
-            if len(words) >= 2:
-                return (words[0][0] + words[-1][0]).upper()
-            return words[0][:3].upper() if words else ""
-
-        h_tag = _tag(home_espn)
-        a_tag = _tag(away_espn)
-        if h_tag in found and a_tag in found:
-            return found[h_tag], found[a_tag], "open"
-        if len(found) == 2:
-            vals = list(found.values())
-            return vals[0], vals[1], "open"
-    return None, None, None
+def _pick_ml_from_pc(pc_item):
+    """v2: (open_h, close_h, open_a, close_a) из pickcenter-элемента.
+    Приоритет: live-структура pickcenter["moneyline"] (обе цены),
+    иначе homeTeamOdds/awayTeamOdds.moneyLine (клоуз)."""
+    if not isinstance(pc_item, dict):
+        return None, None, None, None
+    open_h = close_h = open_a = close_a = None
+    ml = pc_item.get("moneyline")
+    if isinstance(ml, dict) and (isinstance(ml.get("home"), dict) or
+                                 isinstance(ml.get("away"), dict)):
+        open_h, close_h = _ml_live_open_close(ml.get("home"))
+        open_a, close_a = _ml_live_open_close(ml.get("away"))
+    h_obj = pc_item.get("homeTeamOdds") or {}
+    a_obj = pc_item.get("awayTeamOdds") or {}
+    if close_h is None:
+        close_h = h_obj.get("moneyLine")
+    if close_a is None:
+        close_a = a_obj.get("moneyLine")
+    return open_h, close_h, open_a, close_a
 
 
 def load_jsonl(path: str):
@@ -272,7 +258,7 @@ def _row(mk: str, ts: str, side: str, dec: float, feed_url: str) -> dict:
         "market": "h2h",
         "odds": dec,
         "side": side,
-        "market_status": "open",   # см. докстринг: запись букмекера
+        "market_status": "open",   # запись букмекера, не live-статус
         "betDelay": None,
         "suspendReason": None,
         "price_class": "backfill",
@@ -289,7 +275,7 @@ def main() -> int:
         print("BACKFILL-ERROR: results_nba.jsonl пуст или отсутствует")
         return 1
 
-    # Индекс results по (norm_home, norm_away); sides — только строго.
+    # Индекс results по (norm_home, norm_away); строго (без swap).
     index = {}
     for r in results:
         kd = _kick_dt(r.get("kickoff_utc"))
@@ -315,33 +301,31 @@ def main() -> int:
         d = kd.date()
         target_dates.add(d.isoformat())
         target_dates.add((d - timedelta(days=1)).isoformat())
-    todo = sorted(target_dates - set(state.keys()))
-    print(f"BACKFILL-PLAN: result_rows={len(results)} "
-          f"et_dates_total={len(target_dates)} todo={len(todo)}")
+    # v2: state v2 — префикс "summary|"; пометки v1 игнорируются.
+    done = {k[len("summary|"):] for k in state.keys()
+            if k.startswith("summary|")}
+    todo = sorted(target_dates - done)
+    print(f"BACKFILL-PLAN v2: result_rows={len(results)} "
+          f"et_dates_total={len(target_dates)} "
+          f"done_summary={len(done)} todo={len(todo)}")
     if not todo:
-        print("BACKFILL-SKIP: all dates done")
+        print("BACKFILL-SKIP: all summary dates done")
         return 0
 
-    seen_ids = set()
     existing = _existing_keys()
     link_keys = _load_link_keys()
-    n_events = n_matched = n_unmatched = n_no_odds = 0
+    seen_ids = set()
+    n_events = n_matched = n_unmatched = n_no_pc = n_no_ml = 0
     n_rows = n_links = 0
     matched_keys = set()
-    written_this_run = 0
 
     for et_date in todo:
         url = ESPN_URL_TEMPLATE.format(date=et_date.replace("-", ""))
         try:
-            _status, body = _fetch(url)
+            data = _fetch_json(url)
         except Exception as exc:
             print(f"BACKFILL-FETCH-FAIL {et_date}: {exc!r} — дата не "
-                  f"помечена выполненной, будет повторена")
-            continue
-        try:
-            data = json.loads(body)
-        except ValueError:
-            print(f"BACKFILL-BAD-JSON {et_date} — дата не помечена")
+                  f"помечена, будет повторена")
             continue
         events = data.get("events") or []
         for ev in events:
@@ -385,43 +369,29 @@ def main() -> int:
                 n_unmatched += 1
                 continue
             c = cands[0]
-            n_matched += 1
             mk = c["mk"]
             matched_keys.add(mk)
             kickoff = c["kick"]
-            ts_open = kickoff.strftime("%Y-%m-%dT%H:%M:%SZ")
-            ts_close = (kickoff + timedelta(seconds=60)).strftime(
-                "%Y-%m-%dT%H:%M:%SZ")
             _append_link(mk, c["row"].get("match_id", ""), link_keys)
             n_links += 1
 
-            odds_list = comp.get("odds") or []
-            if not odds_list:
-                n_no_odds += 1
+            # v2: кэфы из summary (pickcenter)
+            s_url = SUMMARY_URL_TEMPLATE.format(eid=eid)
+            fid = "summary/{0}/{1}".format(et_date.replace("-", ""), eid)
+            try:
+                sdata = _fetch_json(s_url)
+            except Exception as exc:
+                print(f"BACKFILL-SUMMARY-FAIL {et_date} {nh}/{na} "
+                      f"(event={eid}): {exc!r} — матч скипнут, дата "
+                      f"всё равно помечается")
                 continue
-            o = odds_list[0]
-            home_obj = o.get("homeTeamOdds") or {}
-            away_obj = o.get("awayTeamOdds") or {}
-            h_ml = home_obj.get("moneyLine")
-            a_ml = away_obj.get("moneyLine")
-            close_h, close_a = h_ml, a_ml
-            open_h = open_a = None
-            ml = o.get("moneyline")
-            if isinstance(ml, dict) and (
-                    isinstance(ml.get("home"), dict) or
-                    isinstance(ml.get("away"), dict)):
-                oh, cvh = _ml_open_close(ml.get("home"))
-                oa, cva = _ml_open_close(ml.get("away"))
-                open_h, open_a = oh, oa
-                if close_h is None and cvh is not None:
-                    close_h = cvh
-                if close_a is None and cva is not None:
-                    close_a = cva
-            elif close_h is None or close_a is None:
-                hm, am, _st = _parse_moneyline_field(o, home_disp,
-                                                     away_disp)
-                if hm is not None and am is not None:
-                    close_h, close_a = hm, am
+            pc_list = sdata.get("pickcenter") or []
+            if not pc_list:
+                n_no_pc += 1
+                continue
+            pc = pc_list[0]
+            provider = (pc.get("provider") or {}).get("name") or ""
+            open_h, close_h, open_a, close_a = _pick_ml_from_pc(pc)
             h_open = odds_mod.american_to_decimal(open_h) \
                 if open_h is not None else None
             h_close = odds_mod.american_to_decimal(close_h) \
@@ -432,41 +402,43 @@ def main() -> int:
                 if close_a is not None else None
             if h_close is None and h_open is None and \
                     a_close is None and a_open is None:
-                n_no_odds += 1
+                n_no_ml += 1
                 continue
+            ts_open = kickoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+            ts_close = (kickoff + timedelta(seconds=60)).strftime(
+                "%Y-%m-%dT%H:%M:%SZ")
             for side, (dv, ov) in (("home", (h_close, h_open)),
                                    ("away", (a_close, a_open))):
                 if dv is not None and ov is not None:
+                    # live-структура: оба тика (open + close)
                     for ts, val in ((ts_open, ov), (ts_close, dv)):
                         key = (mk, ts, side)
                         if key in existing:
                             continue
-                        rec = odds_mod.append_odds(OUT_PATH,
-                                                   _row(mk, ts, side,
-                                                        val, url))
+                        odds_mod.append_odds(OUT_PATH,
+                                             _row(mk, ts, side, val, fid))
                         existing.add(key)
                         n_rows += 1
                 elif dv is not None:
                     key = (mk, ts_close, side)
                     if key not in existing:
                         odds_mod.append_odds(
-                            OUT_PATH, _row(mk, ts_close, side, dv, url))
+                            OUT_PATH, _row(mk, ts_close, side, dv, fid))
                         existing.add(key)
                         n_rows += 1
                 elif ov is not None:
-                    # close=OFF: последняя известная цена — open
                     key = (mk, ts_close, side)
                     if key not in existing:
                         odds_mod.append_odds(
-                            OUT_PATH, _row(mk, ts_close, side, ov, url))
+                            OUT_PATH, _row(mk, ts_close, side, ov, fid))
                         existing.add(key)
                         n_rows += 1
-        state[et_date] = now
-        print(f"BACKFILL-DATE {et_date}: events={len(events)} "
-              f"(processed)")
+        state["summary|" + et_date] = now
+        print(f"BACKFILL-DATE {et_date}: events={len(events)} (processed)")
     _save_state(state)
-    print(f"BACKFILL-DONE: matched={n_matched} unmatched={n_unmatched} "
-          f"no_odds={n_no_odds} rows_written={n_rows} "
+    print(f"BACKFILL-DONE v2: events={n_events} matched={n_matched} "
+          f"unmatched={n_unmatched} no_pickcenter={n_no_pc} "
+          f"no_moneyline={n_no_ml} rows_written={n_rows} "
           f"links_written={n_links} matches={len(matched_keys)}")
     return 0
 
