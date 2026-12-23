@@ -93,3 +93,4 @@
 {"match_id": "nba-20261222-klippers-denver", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-22T03:30Z", "home": "klippers", "away": "denver", "home_goals": 88, "away_goals": 126}
 {"match_id": "nba-20261223-vashington-toronto", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-23T00:00Z", "home": "vashington", "away": "toronto", "home_goals": 109, "away_goals": 102}
 {"match_id": "nba-20261223-oklakhoma-detroyt", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-23T01:00Z", "home": "oklakhoma", "away": "detroyt", "home_goals": 117, "away_goals": 127}
+{"match_id": "nba-20261223-golden-steyt-dallas", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-23T03:30Z", "home": "golden-steyt", "away": "dallas", "home_goals": 118, "away_goals": 128}
