@@ -1,6 +1,3 @@
-{"away": "Торонто", "home": "Вашингтон", "kickoff": "2026-12-23T00:00:00Z", "league": "NBA", "match_id": "nba-20261223-vashington-toronto"}
-{"away": "Детройт", "home": "Оклахома", "kickoff": "2026-12-23T01:00:00Z", "league": "NBA", "match_id": "nba-20261223-oklakhoma-detroyt"}
-{"away": "Даллас", "home": "Голден Стейт", "kickoff": "2026-12-23T03:30:00Z", "league": "NBA", "match_id": "nba-20261223-golden-steyt-dallas"}
 {"away": "Детройт", "home": "Атланта", "kickoff": "2026-12-24T00:00:00Z", "league": "NBA", "match_id": "nba-20261224-atlanta-detroyt"}
 {"away": "Шарлотт", "home": "Орландо", "kickoff": "2026-12-24T00:00:00Z", "league": "NBA", "match_id": "nba-20261224-orlando-sharlott"}
 {"away": "Кливленд", "home": "Вашингтон", "kickoff": "2026-12-24T00:00:00Z", "league": "NBA", "match_id": "nba-20261224-vashington-klivlend"}
@@ -69,3 +66,9 @@
 {"away": "Лейкерс", "home": "Новый Орлеан", "kickoff": "2027-01-01T01:00:00Z", "league": "NBA", "match_id": "nba-20270101-novyy-orlean-leykers"}
 {"away": "Майами", "home": "Оклахома", "kickoff": "2027-01-01T01:00:00Z", "league": "NBA", "match_id": "nba-20270101-oklakhoma-mayami"}
 {"away": "Нью-Йорк", "home": "Финикс", "kickoff": "2027-01-01T02:00:00Z", "league": "NBA", "match_id": "nba-20270101-finiks-nyu-york"}
+{"away": "Сан-Антонио", "home": "Вашингтон", "kickoff": "2027-01-01T22:00:00Z", "league": "NBA", "match_id": "nba-20270101-vashington-san-antonio"}
+{"away": "Орландо", "home": "Детройт", "kickoff": "2027-01-02T00:30:00Z", "league": "NBA", "match_id": "nba-20270102-detroyt-orlando"}
+{"away": "Клипперс", "home": "Торонто", "kickoff": "2027-01-02T00:30:00Z", "league": "NBA", "match_id": "nba-20270102-toronto-klippers"}
+{"away": "Филадельфия", "home": "Милуоки", "kickoff": "2027-01-02T01:00:00Z", "league": "NBA", "match_id": "nba-20270102-miluoki-filadelfiya"}
+{"away": "Даллас", "home": "Хьюстон", "kickoff": "2027-01-02T01:30:00Z", "league": "NBA", "match_id": "nba-20270102-khyuston-dallas"}
+{"away": "Бостон", "home": "Юта", "kickoff": "2027-01-02T02:30:00Z", "league": "NBA", "match_id": "nba-20270102-yuta-boston"}
