@@ -105,3 +105,7 @@
 {"match_id": "nba-20261224-memfis-toronto", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-24T01:00Z", "home": "memfis", "away": "toronto", "home_goals": 141, "away_goals": 104}
 {"match_id": "nba-20261224-miluoki-minnesota", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-24T01:00Z", "home": "miluoki", "away": "minnesota", "home_goals": 96, "away_goals": 104}
 {"match_id": "nba-20261224-novyy-orlean-oklakhoma", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-24T01:00Z", "home": "novyy-orlean", "away": "oklakhoma", "home_goals": 98, "away_goals": 108}
+{"match_id": "nba-20261224-finiks-indiana", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-24T02:00Z", "home": "finiks", "away": "indiana", "home_goals": 82, "away_goals": 111}
+{"match_id": "nba-20261224-leykers-denver", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-24T03:00Z", "home": "leykers", "away": "denver", "home_goals": 110, "away_goals": 132}
+{"match_id": "nba-20261224-sakramento-dallas", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-24T03:00Z", "home": "sakramento", "away": "dallas", "home_goals": 111, "away_goals": 117}
+{"match_id": "nba-20261224-klippers-golden-steyt", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-24T03:30Z", "home": "klippers", "away": "golden-steyt", "home_goals": 114, "away_goals": 109}
