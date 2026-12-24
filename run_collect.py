@@ -375,6 +375,7 @@ def run_live() -> Dict:
             html_text = fetch_live.fetch(SOURCE_URLS[src])
         except fetch_live.FetchError as exc:
             stats["err"] += 1
+            print("SOURCE-FAIL: {0} fetch: {1}".format(src, str(exc)[:200]))
             _health_once(HEALTH_PATH, {"event": "source_unavailable",
                                        "parser": src,
                                        "detail": "fetch: " + repr(exc)})
@@ -383,12 +384,14 @@ def run_live() -> Dict:
             recs = PARSERS[src](html_text)
         except ParseError as exc:
             stats["err"] += 1
+            print("SOURCE-FAIL: {0} parse: {1}".format(src, str(exc)[:200]))
             _health_once(HEALTH_PATH, {"event": "source_unavailable",
                                        "parser": src,
                                        "detail": "parse: " + repr(exc)})
             continue
         stats["ok"] += 1
         if not recs:
+            print("SOURCE-EMPTY: {0} parser returned 0 records".format(src))
             _health_once(HEALTH_PATH, {"event": "source_unavailable",
                                        "parser": src,
                                        "detail": "empty: parser returned 0 records"})
