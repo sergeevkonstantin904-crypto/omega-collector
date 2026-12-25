@@ -3,7 +3,7 @@
 oddpapi_feed.py — второй букмекерский фид omega-collector (OddsPapi v4, free-план).
 
 Контракт:
-  collect_oddpapi(api_key, tournament_ids, *, bookmaker=None,
+  collect_oddpapi(api_key, tournament_ids, *, bookmaker="pinnacle",
                   min_limit=20.0, only_active=True) -> pandas.DataFrame
   account_info(api_key) -> dict
 
@@ -26,18 +26,22 @@ oddpapi_feed.py — второй букмекерский фид omega-collector
     мета дозаполняется от них. Исходы без мета в выгрузку не попадают —
     fair-барьер требует знать линию.
 
+Квота (замер 25.12): /odds-by-tournaments требует ровно ОДНУ книгу —
+параметр bookmaker обязателен (400 INVALID_PARAMETER без него).
+1 запрос = (список лиг) x (одна книга). N книг = N запросов.
+Бюджет free: 250 запросов/сутки, сброс ~07:34 UTC (аккаунт создан
+2026-12-24T07:34 UTC). Только prematch (has_live_odds=false у всех книг),
+WebSocket недоступен. Счётчик израсходованных запросов API /account НЕ
+отдаёт — лимит отслеживается собственным трекером вызывающей стороны.
+
 Дедуп: 1xbet/1xbit/22bet -> одна рука "1xbet-family" (замер 23.12: цены
 1xbet и 1xbit совпали по всем рынкам, fixturePath 1xbit ведёт на 22bet.com).
-
-План free: только prematch (has_live_odds=false), 250 запросов/сутки,
-сброс квоты ~07:34 UTC (создан 2026-12-24T07:34 UTC). WebSocket недоступен.
-Счётчик израсходованных запросов API /account НЕ отдаёт — лимит
-отслеживается собственным трекером вызывающей стороны.
 
 CLI:
   python3 -m feeds.oddpapi_feed selftest
   python3 -m feeds.oddpapi_feed quota   (статус аккаунта; не тарифицируется)
-  python3 -m feeds.oddpapi_feed collect --tournaments 48539,44375,35416,30396,35494
+  python3 -m feeds.oddpapi_feed collect --tournaments 48539,44375,35416,30396,35494 \
+      --bookmaker pinnacle
 """
 
 from __future__ import annotations
@@ -254,18 +258,27 @@ def collect_oddpapi(
     api_key: str,
     tournament_ids: List[str],
     *,
-    bookmaker: Optional[str] = None,
+    bookmaker: str = "pinnacle",
     min_limit: float = 20.0,
     only_active: bool = True,
 ):
-    """Батч-забор prematch-кэфов по списку лиг. 1 запрос квоты за прогон."""
+    """Батч-забор prematch-кэфов по списку лиг для ОДНОЙ книги.
+
+    Квота: 1 запрос = (список лиг) x (одна книга). API требует ровно одну
+    книгу в параметре bookmaker (замер 25.12: без него — 400
+    INVALID_PARAMETER). N книг = N отдельных запросов.
+    """
     if not api_key:
         raise ValueError("G1: нет ODDS_PAPI_API_KEY — ключ только через env")
+    if not bookmaker or not str(bookmaker).strip():
+        raise ValueError("G1: bookmaker обязателен — API требует ровно одну книгу")
     ids = _require_tournament_ids(tournament_ids)
 
-    params: Dict[str, str] = {"apiKey": api_key, "tournamentIds": ",".join(ids)}
-    if bookmaker:
-        params["bookmaker"] = bookmaker
+    params: Dict[str, str] = {
+        "apiKey": api_key,
+        "tournamentIds": ",".join(ids),
+        "bookmaker": str(bookmaker).strip(),
+    }
     url = f"{API_BASE}/odds-by-tournaments?{urllib.parse.urlencode(params)}"
     payload = _unwrap(_http_get_json(url))
 
@@ -470,8 +483,9 @@ def _cli() -> int:
     c = sub.add_parser("collect")
     c.add_argument("--tournaments", required=True,
                    help="список tournamentIds через запятую")
+    c.add_argument("--bookmaker", default="pinnacle",
+                   help="ровно одна книга (API требует одну на запрос)")
     c.add_argument("--api-key", default=None)
-    c.add_argument("--bookmaker", default=None)
     c.add_argument("--min-limit", type=float, default=20.0)
     c.add_argument("--out", default="data/odds/oddpapi")
 
