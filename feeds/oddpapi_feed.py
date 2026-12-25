@@ -235,6 +235,8 @@ def _extract_fixture(
                         continue
                     rows.append({
                         "fixture_id": fid,
+                        "p1_id": fx.get("participant1Id"),
+                        "p2_id": fx.get("participant2Id"),
                         "tournament_id": fx.get("tournamentId"),
                         "start_time": fx.get("startTime"),
                         "book": book_norm,
@@ -361,6 +363,7 @@ def collect_oddpapi(
         return pd.DataFrame(rows)
     return pd.DataFrame(columns=[
         "fixture_id", "tournament_id", "start_time", "book", "kind",
+        "p1_id", "p2_id",
         "market_id", "outcome_key", "side", "line", "price", "limit",
         "main_line", "suspended", "changed_at",
     ])

@@ -355,6 +355,7 @@ ALIAS_EN_RU = {
     "Denver Nuggets": "Денвер",
     "Sacramento Kings": "Сакраменто",
     "LA Clippers": "Клипперс",
+    "Los Angeles Clippers": "Клипперс",
 }
 
 # K3.5 4B-step4: NBA-трикоды -> краткое русское имя как в schedule.jsonl.
@@ -1381,6 +1382,28 @@ def _heartbeat_month(path: str) -> str:
 
 _ODDPAPI_MARKET_MAP = {"moneyline": "h2h", "total": "total", "spread": "spread"}
 
+_PAPI_PART_NAMES = None
+
+
+def _papi_participant_name(pid) -> str:
+    """Имя участника OddsPapi по id из data/oddpapi_participants.json.
+    Файл читается один раз за прогон; нет файла/нет id — пустая строка."""
+    global _PAPI_PART_NAMES
+    if _PAPI_PART_NAMES is None:
+        names = {}
+        try:
+            with open(os.path.join(DATA_DIR, "oddpapi_participants.json"),
+                      encoding="utf-8") as f:
+                raw = json.load(f).get("participants", {})
+            for k, v in raw.items():
+                nm = v.get("name") if isinstance(v, dict) else v
+                if nm:
+                    names[str(k)] = str(nm)
+        except (OSError, ValueError):
+            pass
+        _PAPI_PART_NAMES = names
+    return _PAPI_PART_NAMES.get(str(pid), "")
+
 
 def _oddpapi_quota_check(today: str) -> Dict:
     """Дневной счётчик запросов OddsPapi: data/oddpapi_quota.json."""
@@ -1435,6 +1458,8 @@ def _oddpapi_once(ts: str, stats: Dict, tracker: Dict[str, str],
         print("ODDPAPI: import-failed {0!r}".format(exc))
         return False
     written = 0
+    sched_rows = _schedule_rows()
+    _papi_link_cache = {}
     for book in ODDPAPI_BOOKS:
         _t0 = time.time()
         try:
@@ -1461,8 +1486,21 @@ def _oddpapi_once(ts: str, stats: Dict, tracker: Dict[str, str],
                 line_val = float(line)
             else:
                 line_val = None
-            mk = hashlib.sha1(
-                ("oddpapi:" + str(r["fixture_id"])).encode("utf-8")
+            fid_s = str(r["fixture_id"])
+            if fid_s not in _papi_link_cache:
+                _papi_link_cache[fid_s] = None
+                n1_ = _papi_participant_name(r.get("p1_id"))
+                n2_ = _papi_participant_name(r.get("p2_id"))
+                if n1_ and n2_:
+                    srow = _find_schedule_match(
+                        sched_rows, n1_, n2_,
+                        kickoff=str(r.get("start_time") or ""))
+                    if srow is not None:
+                        mk_live = odds_mod.match_key_from_schedule_row(srow)
+                        _papi_link_cache[fid_s] = mk_live
+                        save_link(mk_live, srow.get("match_id"))
+            mk = _papi_link_cache[fid_s] or hashlib.sha1(
+                ("oddpapi:" + fid_s).encode("utf-8")
             ).hexdigest()
             row = {
                 "match_key": mk,
