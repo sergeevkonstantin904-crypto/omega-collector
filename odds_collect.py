@@ -1554,7 +1554,7 @@ def run_once() -> Dict:
     now_epoch = t0
     ts = utcnow()
     tick = ts
-     stats = {"odds_rows": 0, "odds_absent": 0, "sources_ok": 0,
+    stats = {"odds_rows": 0, "odds_absent": 0, "sources_ok": 0,
              "sources_total": 4}
     breakdown = {"espn": 0, "kalshi": 0, "polymarket": 0, "oddpapi": 0}
     dates = _schedule_dates()
