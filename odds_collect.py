@@ -1382,6 +1382,20 @@ def _heartbeat_month(path: str) -> str:
 
 _ODDPAPI_MARKET_MAP = {"moneyline": "h2h", "total": "total", "spread": "spread"}
 
+# BBL 2026/27: имя Pinnacle -> краткое русское, как в schedule.jsonl.
+PAPI_BBL_EN_RU = {
+    "Bristol Flyers": "Бристоль",
+    "Sheffield Sharks": "Шеффилд",
+    "Leicester Riders": "Лестер",
+    "Newcastle Eagles": "Ньюкасл",
+    "Liverpool": "Ливерпуль",
+    "Caledonia Gladiators": "Каледония",
+    "Cheshire Phoenix": "Чешир",
+    "Manchester Basketball": "Манчестер",
+    "Surrey 89ers": "Суррей",
+    "London Lions": "Лондон",
+}
+
 _PAPI_PART_NAMES = None
 
 
@@ -1448,7 +1462,8 @@ def _oddpapi_once(ts: str, stats: Dict, tracker: Dict[str, str],
     quota = _oddpapi_quota_check(today)
     # batch-прот-зал: 1 запрос = чанк из <=5 лиг на одну книгу
     _papi_chunks = (len(ODDPAPI_TOURNAMENT_IDS) + 4) // 5
-    need = len(ODDPAPI_BOOKS) * max(1, _papi_chunks)
+    # +1: раз в сутки BBL-календарь (_bbl_matches) делает свой запрос
+    need = len(ODDPAPI_BOOKS) * max(1, _papi_chunks) + 1
     if quota["spent"] + need > ODDPAPI_DAILY_BUDGET:
         print("ODDPAPI: budget {0}+{1}>{2} — skip".format(
             quota["spent"], need, ODDPAPI_DAILY_BUDGET))
@@ -1491,8 +1506,12 @@ def _oddpapi_once(ts: str, stats: Dict, tracker: Dict[str, str],
             fid_s = str(r["fixture_id"])
             if fid_s not in _papi_link_cache:
                 _papi_link_cache[fid_s] = None
-                n1_ = _papi_participant_name(r.get("p1_id"))
-                n2_ = _papi_participant_name(r.get("p2_id"))
+                n1_ = PAPI_BBL_EN_RU.get(
+                    _papi_participant_name(r.get("p1_id")),
+                    _papi_participant_name(r.get("p1_id")))
+                n2_ = PAPI_BBL_EN_RU.get(
+                    _papi_participant_name(r.get("p2_id")),
+                    _papi_participant_name(r.get("p2_id")))
                 if n1_ and n2_:
                     srow = _find_schedule_match(
                         sched_rows, n1_, n2_,

@@ -181,6 +181,95 @@ def _fetch_json(url: str) -> str:
         return resp.read().decode("utf-8", errors="replace")
 
 
+BBL_TOURNAMENT_ID = "44375"
+BBL_FIXTURES_CACHE = os.path.join(DATA_DIR, "oddpapi_fixtures_bbl.json")
+BBL_FIXTURES_TTL = 24 * 3600.0
+
+# BBL 2026/27: английское имя участника OddsPapi -> краткое русское,
+# как в schedule.jsonl (10 команд сезона).
+BBL_EN_RU = {
+    "Bristol Flyers": "Бристоль",
+    "Sheffield Sharks": "Шеффилд",
+    "Leicester Riders": "Лестер",
+    "Newcastle Eagles": "Ньюкасл",
+    "Liverpool": "Ливерпуль",
+    "Caledonia Gladiators": "Каледония",
+    "Cheshire Phoenix": "Чешир",
+    "Manchester Basketball": "Манчестер",
+    "Surrey 89ers": "Суррей",
+    "London Lions": "Лондон",
+}
+
+
+def _bbl_matches() -> List[Dict]:
+    """BBL-расписание из кэша fixtures OddsPapi.
+
+    Кэш обновляется не чаще раза в 24ч (1 запрос квоты); при живом кэше
+    прогон бесплатный. Пишутся только fixture со statusId == 0
+    (статус 3 у Newcastle-Lions 29.12 — перенесён/отменён; дубль слота).
+    """
+    import urllib.request
+    import urllib.parse
+    import time as _time
+    today = datetime.now(timezone.utc).date()
+    fresh = (os.path.exists(BBL_FIXTURES_CACHE) and
+             (_time.time() - os.path.getmtime(BBL_FIXTURES_CACHE))
+             < BBL_FIXTURES_TTL)
+    if not fresh and os.environ.get("ODDS_PAPI_API_KEY"):
+        try:
+            url = ("https://api.oddspapi.io/v4/fixtures?"
+                   + urllib.parse.urlencode({
+                       "apiKey": os.environ["ODDS_PAPI_API_KEY"],
+                       "tournamentId": BBL_TOURNAMENT_ID}))
+            req = urllib.request.Request(url, headers={
+                "User-Agent": "omega-collector/schedule-bbl/1.0",
+                "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                data = json.loads(r.read().decode())
+            with open(BBL_FIXTURES_CACHE + ".tmp", "w",
+                      encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(BBL_FIXTURES_CACHE + ".tmp", BBL_FIXTURES_CACHE)
+        except Exception as exc:  # noqa: BLE001
+            print("SCHEDULE bbl: fetch-failed {0!r}".format(exc))
+    if not os.path.exists(BBL_FIXTURES_CACHE):
+        return []
+    try:
+        with open(BBL_FIXTURES_CACHE, encoding="utf-8") as f:
+            fx = json.load(f)
+    except (OSError, ValueError):
+        return []
+    names = {}
+    try:
+        with open(os.path.join(DATA_DIR, "oddpapi_participants.json"),
+                  encoding="utf-8") as f:
+            raw = json.load(f).get("participants", {})
+        for k, v in raw.items():
+            names[str(k)] = v.get("name") if isinstance(v, dict) else v
+    except (OSError, ValueError):
+        return []
+    out: List[Dict] = []
+    seen_ids: set = set()
+    for f in fx:
+        st = f.get("startTime") or ""
+        if not st or st[:10] < today.isoformat():
+            continue
+        if f.get("statusId") != 0:
+            continue
+        h = names.get(str(f.get("participant1Id")), "")
+        a = names.get(str(f.get("participant2Id")), "")
+        rh, ra = BBL_EN_RU.get(h), BBL_EN_RU.get(a)
+        if not rh or not ra:
+            continue
+        mid = "bbl-" + str(f.get("fixtureId", ""))
+        if mid in seen_ids:
+            continue
+        seen_ids.add(mid)
+        out.append({"match_id": mid, "home": rh, "away": ra,
+                    "kickoff": st, "league": "bbl"})
+    return out
+
+
 def _refresh_schedule() -> None:
     """K3.4-fix5: JSON ESPN за окно дат -> parse -> перезапись.
 
@@ -220,6 +309,13 @@ def _refresh_schedule() -> None:
                                    "parser": "schedule",
                                    "detail": detail[:300]})
         return
+    bbl = _bbl_matches()
+    for m in bbl:
+        if m["match_id"] not in seen:
+            seen.add(m["match_id"])
+            all_matches.append(m)
+    if bbl:
+        print("SCHEDULE bbl: matches={0}".format(len(bbl)))
     _write_schedule(all_matches)
     print("SCHEDULE: matches={0} (days ok={1})".format(len(all_matches), ok_days))
 
