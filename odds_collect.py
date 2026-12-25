@@ -1013,7 +1013,18 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
     printed_flags["kalshi_series"] = True
     markets = []
     try:
-        status, body = _fetch(KALSHI_GAME_URL)
+        # retry x3 с паузами 2/4с: kalshi рвёт коннекты на первом заходе
+        status, body = None, None
+        for _att in range(3):
+            try:
+                status, body = _fetch(KALSHI_GAME_URL)
+                break
+            except Exception as _exc:  # noqa: BLE001
+                if _att == 2:
+                    raise
+                print("KALSHI-GAME-COUNT: retry {0}/2 after {1!r}"
+                      .format(_att + 1, _exc))
+                time.sleep(2 * (_att + 1))
         data = json.loads(body)
         markets = data.get("markets") or []
     except Exception as exc:
@@ -1272,7 +1283,17 @@ def _kalshi_once(date: str, ts: str, stats: Dict, tracker: Dict[str, str],
     url = KALSHI_URL
     _t0 = time.time()  # Z2-patch
     try:
-        status, body = _fetch(url)
+        status, body = None, None
+        for _att in range(3):
+            try:
+                status, body = _fetch(url)
+                break
+            except Exception as _exc:  # noqa: BLE001
+                if _att == 2:
+                    raise
+                print("KALSHI {0}: retry {1}/2 after {2!r}"
+                      .format(date, _att + 1, _exc))
+                time.sleep(2 * (_att + 1))
     except Exception as exc:
         _note_fetch("kalshi", _t0, failed=True)  # Z2-patch
         stats["odds_absent"] += 1
