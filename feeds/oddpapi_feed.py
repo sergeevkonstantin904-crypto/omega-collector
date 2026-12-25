@@ -5,7 +5,7 @@ oddpapi_feed.py — второй букмекерский фид omega-collector
 Контракт:
   collect_oddpapi(api_key, tournament_ids, *, bookmaker=None,
                   min_limit=20.0, only_active=True) -> pandas.DataFrame
-  quota(api_key) -> dict
+  account_info(api_key) -> dict
 
 Гварды:
   G1: fixtureId/tournamentIds только из реального ответа API. Плейсхолдеры
@@ -30,11 +30,13 @@ oddpapi_feed.py — второй букмекерский фид omega-collector
 1xbet и 1xbit совпали по всем рынкам, fixturePath 1xbit ведёт на 22bet.com).
 
 План free: только prematch (has_live_odds=false), 250 запросов/сутки,
-сброс квоты ~07:34 UTC. WebSocket недоступен.
+сброс квоты ~07:34 UTC (создан 2026-12-24T07:34 UTC). WebSocket недоступен.
+Счётчик израсходованных запросов API /account НЕ отдаёт — лимит
+отслеживается собственным трекером вызывающей стороны.
 
 CLI:
   python3 -m feeds.oddpapi_feed selftest
-  python3 -m feeds.oddpapi_feed quota
+  python3 -m feeds.oddpapi_feed quota   (статус аккаунта; не тарифицируется)
   python3 -m feeds.oddpapi_feed collect --tournaments 48539,44375,35416,30396,35494
 """
 
@@ -299,16 +301,37 @@ def collect_oddpapi(
     ])
 
 
-def quota(api_key: str) -> Dict[str, Any]:
-    """Статус квоты. Бесплатный (/v4/account не тарифицируется)."""
+def account_info(api_key: str) -> Dict[str, Any]:
+    """Статус аккаунта. Бесплатный (/v4/account не тарифицируется).
+
+    Реальная структура ответа (замер 24.12): {api_key, created_at, email,
+    email_verified, customer_segment, subscriptions: [{is_active, price,
+    bookmakers: {имя: {has_live_odds, has_player_props}}}]}.
+    Поля api_key и email наружу НЕ возвращаются — маскирование на границе.
+    Счётчика израсходованных запросов в ответе нет — лимит 250/сутки
+    отслеживается собственным трекером вызывающей стороны.
+    """
     if not api_key:
         raise ValueError("G1: нет ODDS_PAPI_API_KEY")
     payload = _unwrap(_http_get_json(f"{API_BASE}/account?apiKey={api_key}"))
+    if not isinstance(payload, dict):
+        raise RuntimeError("G3: неожиданный тип ответа /account")
+    subs = payload.get("subscriptions") or []
+    sub0: Dict[str, Any] = {}
+    if isinstance(subs, list) and subs and isinstance(subs[0], dict):
+        sub0 = subs[0]
+    books = sub0.get("bookmakers") or {}
+    books_live = sum(
+        1 for b in books.values()
+        if isinstance(b, dict) and b.get("has_live_odds")
+    )
     return {
-        "request_count": payload.get("request_count"),
-        "request_limit": payload.get("request_limit"),
-        "plan": payload.get("plan"),
-        "websocket_access": payload.get("websocket_access"),
+        "created_at": payload.get("created_at"),
+        "customer_segment": payload.get("customer_segment"),
+        "active": bool(sub0.get("is_active")),
+        "is_free": sub0.get("price") is None,
+        "books_total": len(books),
+        "books_live": books_live,
     }
 
 
@@ -464,10 +487,10 @@ def _cli() -> int:
         return 2
 
     if args.cmd == "quota":
-        info = quota(api_key)
-        print(f"plan={info['plan']} count={info['request_count']} "
-              f"limit={info['request_limit']} "
-              f"(websocket={info['websocket_access']})")
+        info = account_info(api_key)
+        print(f"segment={info['customer_segment']} active={info['active']} "
+              f"is_free={info['is_free']} books={info['books_total']} "
+              f"live={info['books_live']} created={info['created_at']}")
         return 0
 
     ids = [x for x in args.tournaments.split(",") if x.strip()]
