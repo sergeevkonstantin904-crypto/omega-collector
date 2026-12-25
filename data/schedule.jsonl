@@ -67,3 +67,11 @@
 {"away": "Бруклин", "home": "Голден Стейт", "kickoff": "2027-01-03T01:30:00Z", "league": "NBA", "match_id": "nba-20270103-golden-steyt-bruklin"}
 {"away": "Сакраменто", "home": "Финикс", "kickoff": "2027-01-03T02:00:00Z", "league": "NBA", "match_id": "nba-20270103-finiks-sakramento"}
 {"away": "Бостон", "home": "Портленд", "kickoff": "2027-01-03T03:00:00Z", "league": "NBA", "match_id": "nba-20270103-portlend-boston"}
+{"away": "Детройт", "home": "Денвер", "kickoff": "2027-01-03T22:00:00Z", "league": "NBA", "match_id": "nba-20270103-denver-detroyt"}
+{"away": "Шарлотт", "home": "Милуоки", "kickoff": "2027-01-03T22:30:00Z", "league": "NBA", "match_id": "nba-20270103-miluoki-sharlott"}
+{"away": "Мемфис", "home": "Орландо", "kickoff": "2027-01-03T23:00:00Z", "league": "NBA", "match_id": "nba-20270103-orlando-memfis"}
+{"away": "Кливленд", "home": "Хьюстон", "kickoff": "2027-01-04T00:00:00Z", "league": "NBA", "match_id": "nba-20270104-khyuston-klivlend"}
+{"away": "Сан-Антонио", "home": "Миннесота", "kickoff": "2027-01-04T00:00:00Z", "league": "NBA", "match_id": "nba-20270104-minnesota-san-antonio"}
+{"away": "Лейкерс", "home": "Торонто", "kickoff": "2027-01-04T00:00:00Z", "league": "NBA", "match_id": "nba-20270104-toronto-leykers"}
+{"away": "Клипперс", "home": "Вашингтон", "kickoff": "2027-01-04T00:00:00Z", "league": "NBA", "match_id": "nba-20270104-vashington-klippers"}
+{"away": "Сакраменто", "home": "Оклахома", "kickoff": "2027-01-04T01:00:00Z", "league": "NBA", "match_id": "nba-20270104-oklakhoma-sakramento"}
