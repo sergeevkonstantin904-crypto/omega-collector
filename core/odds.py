@@ -85,6 +85,20 @@ ODDS_KEYS = ("match_key", "ts", "source", "source_feed_id", "market",
 # Payload для row_sha — все поля строки, кроме самих prev_sha/row_sha.
 _ODDS_PAYLOAD_KEYS = ODDS_KEYS[:-2]
 
+# 'line' — опциональное поле: пишется в строку (oddpapi), но не обязательное.
+# Если присутствует — участвует в payload для row_sha; писатель и валидатор
+# считают одинаково (fix: расхождение канона, см. census 2026-12-25).
+_ODDS_OPTIONAL_KEYS = ("line",)
+
+
+def _odds_payload(rec) -> dict:
+    payload = {}
+    for k in _ODDS_PAYLOAD_KEYS:
+        payload[k] = rec[k]
+    payload.update({k: rec[k] for k in _ODDS_OPTIONAL_KEYS if k in rec})
+    return payload
+
+
 HEARTBEAT_KEYS = ("tick", "ts", "matches_observed", "sources_ok",
                   "sources_total", "clock_sanity_violations",
                   "cycle_duration_ms", "resolution_seconds")
@@ -209,7 +223,7 @@ def append_odds(path: str, row: Dict) -> Dict:
     rec.setdefault("resolution_seconds", RESOLUTION_SECONDS)
     _check_odds_row(rec)
     prev = rows[-1]["row_sha"] if rows else GENESIS
-    payload = {k: rec[k] for k in _ODDS_PAYLOAD_KEYS}
+    payload = _odds_payload(rec)
     rec["prev_sha"] = prev
     rec["row_sha"] = _row_sha_of(prev, payload)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -238,7 +252,7 @@ def validate_odds(path: str) -> List[str]:
             errors.append("row {0}: bad schema_version".format(i))
         if row.get("resolution_seconds") != RESOLUTION_SECONDS:
             errors.append("row {0}: bad resolution_seconds".format(i))
-        payload = {k: row[k] for k in _ODDS_PAYLOAD_KEYS}
+        payload = _odds_payload(row)
         if row.get("row_sha") != _row_sha_of(prev, payload):
             errors.append("row {0}: row_sha mismatch".format(i))
         if row.get("prev_sha") != prev:
