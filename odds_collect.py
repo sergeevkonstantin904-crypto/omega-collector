@@ -1145,6 +1145,146 @@ def _kalshi_series_probe(printed_flags: Dict, stats: Dict, ts: str,
 
 # ---- step4/fix6: POLYMARKET разведка живых игр окна (один раз за прогон) ----
 
+# ---- feed-3: polymarket moneyline mapping (tag events) ----
+
+_POLY_SLUG_RE = re.compile(
+    r"^nba-([a-z]{3})-([a-z]{3})-(\d{4}-\d{2}-\d{2})$")
+
+
+def _poly_parse_slug(slug: str):
+    """nba-cle-orl-2027-01-07 -> ('CLE', 'ORL', '2027-01-07'); иначе None."""
+    m = _POLY_SLUG_RE.match(slug or "")
+    if not m:
+        return None
+    return m.group(1).upper(), m.group(2).upper(), m.group(3)
+
+
+def _poly_outcome_prices(market: Dict):
+    """outcomePrices (JSON-строка) -> [float, float] или None."""
+    prices = market.get("outcomePrices")
+    if not isinstance(prices, str):
+        return None
+    try:
+        vals = json.loads(prices)
+    except ValueError:
+        return None
+    if not isinstance(vals, list):
+        return None
+    out = []
+    for v in vals:
+        try:
+            out.append(float(v))
+        except (TypeError, ValueError):
+            return None
+    return out or None
+
+
+def _poly_map(events: List[Dict], ts: str, stats: Dict,
+              sched_rows: List[Dict]) -> int:
+    """Фид-3: moneyline-события Polymarket -> строки журнала.
+
+    Слаг nba-XXX-YYY-YYYY-MM-DD: пара три-кодов и дата (ET-конвенция,
+    как у тикеров kalshi) -> окно {дата, дата+1} (шаблон fix7c/step4).
+    Сторона: positional-допущение outcomes[0] <-> первый три-код слага —
+    подтвердить кросс-сверкой с kalshi-рядами того же match_key.
+    Кэф: decimal = 1/price (вероятность исхода).
+    Возвращает число записанных строк."""
+    written = 0
+    skipped = 0
+    unknown_tricodes = 0
+    for ev in events:
+        slug = ev.get("slug") or ""
+        parsed = _poly_parse_slug(slug)
+        if parsed is None:
+            skipped += 1
+            continue
+        code1, code2, date_iso = parsed
+        ru1 = TRICODE_RU.get(code1)
+        ru2 = TRICODE_RU.get(code2)
+        for c in (code1, code2):
+            if c not in TRICODE_RU:
+                unknown_tricodes += 1
+                print("POLY-UNKNOWN-TRICODE: {0}".format(c))
+        if ru1 is None or ru2 is None:
+            skipped += 1
+            continue
+        mkts = ev.get("markets")
+        if not (isinstance(mkts, list) and mkts):
+            skipped += 1
+            continue
+        m = mkts[0]
+        outcomes = m.get("outcomes")
+        if isinstance(outcomes, str):
+            try:
+                outcomes = json.loads(outcomes)
+            except ValueError:
+                outcomes = None
+        if not (isinstance(outcomes, list) and len(outcomes) == 2):
+            skipped += 1
+            continue
+        prices = _poly_outcome_prices(m)
+        if prices is None or len(prices) != 2:
+            skipped += 1
+            continue
+        matches = _find_schedule_matches_all(sched_rows, ru1, ru2)
+        if not matches:
+            skipped += 1
+            print("POLY-SKIP {0}: outside schedule window".format(slug))
+            continue
+        allowed = {date_iso, _next_date(date_iso)}
+        srow = None
+        for r in matches:
+            d = odds_mod._date_iso(r.get("kickoff") or "")
+            if d in allowed:
+                srow = r
+                break
+        if srow is None:
+            skipped += 1
+            print("POLY-DATE-SKIP {0}: sched-first={1} slug-date={2}".format(
+                slug,
+                odds_mod._date_iso(matches[0].get("kickoff") or ""),
+                date_iso))
+            continue
+        home_ru = srow.get("home") or ""
+        mk = odds_mod.match_key_from_schedule_row(srow)
+        save_link(mk, srow.get("match_id"))  # K3.5 A1-fix
+        sides = []
+        for i, code in enumerate((code1, code2)):
+            p = prices[i]
+            if not (0 < p < 1):
+                continue
+            side = "home" if TRICODE_RU.get(code) == home_ru else "away"
+            sides.append((side, code, round(1.0 / p, 4)))
+        for side, code, decimal in sides:
+            row = {
+                "match_key": mk,
+                "ts": ts,
+                "source": "polymarket",
+                "source_feed_id": slug,
+                "market": "h2h",
+                "odds": decimal,
+                "side": side,
+                "market_status": "open",
+                "betDelay": None,
+                "suspendReason": None,
+                "price_class": "observed",
+                "field_source": "api",
+                "schema_version": odds_mod.SCHEMA_VERSION,
+                "resolution_seconds": odds_mod.RESOLUTION_SECONDS,
+            }
+            odds_mod.append_odds(ODDS_PATH, row)
+            written += 1
+            stats["odds_rows"] += 1
+        if sides:
+            print("POLY-MAP {0}: {1} -> {2}".format(
+                slug, mk,
+                " ".join("{0}:{1}={2}".format(c, sd, dc)
+                         for sd, c, dc in sides)))
+    print("POLY-MAP: written={0} skipped={1} unknown_tricodes={2}".format(
+        written, skipped, unknown_tricodes))
+    return written
+
+
 def _poly_event_is_resolved(ev: Dict) -> bool:
     """fix6: событие разрешено, если outcomePrices первого рынка равен
     '["1", "0"]' / '["0", "1"]' (строковое сравнение). НЕ удалять —
@@ -1325,39 +1465,66 @@ def _kalshi_once(date: str, ts: str, stats: Dict, tracker: Dict[str, str],
 def _polymarket_once(date: str, ts: str, stats: Dict,
                      tracker: Dict[str, str], now_epoch: float,
                      printed_flags: Dict, schedule_dates: set) -> bool:
-    """Возвращает True, если Polymarket успешно ответил с markets>0."""
+    """Фид-3: tag-events moneyline Polymarket.
+
+    Один полный цикл за прогон (printed_flags["poly_fed"]): фетч
+    базового чанка (фьючерсы — отфильтруются слаг-парсером) и
+    offset150 (матчи), маппинг событий к расписанию. Повторные
+    date-вызовы — no-op (те же URL, повторный фетч бессмыслен).
+    Возвращает True, если записан хотя бы один ряд."""
     if not ENABLE_POLYMARKET:
         print("POLYMARKET {0}: disabled".format(date))
         return False
-    url = POLYMARKET_URL
-    _t0 = time.time()  # Z2-patch
-    try:
-        status, body = _fetch(url)
-    except Exception as exc:
-        _note_fetch("polymarket", _t0, failed=True)  # Z2-patch
-        stats["odds_absent"] += 1
-        _health_once(HEALTH_PATH, {"event": "source_unavailable",
-                                   "parser": "odds_polymarket",
-                                   "detail": "fetch {0}: {1!r}".format(
-                                       date, exc)[:300]})
-        print("POLYMARKET {0}: fetch-failed {1!r}".format(date, exc))
+    if printed_flags.get("poly_fed"):
+        print("POLYMARKET {0}: fed earlier this run (once-per-run)".format(
+            date))
         return False
-    _note_fetch("polymarket", _t0)  # Z2-patch
-    _write_raw(ts, "polymarket", url, status, body, date, tracker, now_epoch)
-    try:
-        data = json.loads(body)
-        markets = data if isinstance(data, list) else (data.get("markets") or [])
-    except ValueError:
-        markets = []
-    if not markets:
+    printed_flags["poly_fed"] = True
+    sched_rows = _schedule_rows()
+    all_events: List[Dict] = []
+    fetch_ok = False
+    for url in (POLY_TAG_EVENTS_URL, POLY_TAG_EVENTS_OFFSET150_URL):
+        _t0 = time.time()  # Z2-patch
+        try:
+            status, body = _fetch(url)
+        except Exception as exc:
+            _note_fetch("polymarket", _t0, failed=True)  # Z2-patch
+            _health_once(HEALTH_PATH, {"event": "source_unavailable",
+                                       "parser": "odds_polymarket",
+                                       "detail": "fetch {0}: {1!r}".format(
+                                           date, exc)[:300]})
+            print("POLYMARKET {0}: fetch-failed {1!r}".format(date, exc))
+            continue
+        _note_fetch("polymarket", _t0)  # Z2-patch
+        _write_raw(ts, "polymarket", url, status, body, date, tracker,
+                   now_epoch)
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = []
+        evs = data if isinstance(data, list) else (data.get("events") or [])
+        all_events.extend(evs)
+        fetch_ok = True
+    if not fetch_ok:
         stats["odds_absent"] += 1
-        print("POLYMARKET {0}: odds_absent (markets=0)".format(date))
         return False
-    _poly_nba_probe(markets, printed_flags, stats, schedule_dates)
-    stats["odds_absent"] += 1
-    print("POLYMARKET {0}: markets={1} (mapping pending, odds_absent)".format(
-        date, len(markets)))
-    return True
+    if not all_events:
+        stats["odds_absent"] += 1
+        print("POLYMARKET: odds_absent (no events)")
+        return False
+    game_events = []
+    for ev in all_events:
+        slug = ev.get("slug") or ""
+        if not _POLY_SLUG_RE.match(slug):
+            continue  # фьючерсы и не-матчевые события
+        if _poly_event_is_resolved(ev):
+            continue
+        game_events.append(ev)
+    mapped = _poly_map(game_events, ts, stats, sched_rows)
+    print("POLYMARKET: games={0} mapped={1} ({2})".format(
+        len(game_events), mapped,
+        "mapping done" if mapped else "nothing mapped"))
+    return mapped > 0
 
 
 def _query_date(date: str, sched_rows: List[Dict], ts: str,
