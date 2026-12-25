@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""odds_collect.py — cron 4B: сбор кэфов в data/odds_log.jsonl.
+r"""odds_collect.py — cron 4B: сбор кэфов в data/odds_log.jsonl.
 
 Источники первой итерации (без ключей, graceful-фейл):
   - ESPN scoreboard JSON (тот же URL/headers, что в run_collect.py):
@@ -937,7 +937,7 @@ def _find_match_id(sched_rows: List[Dict], home: str, away: str,
 # ---- step4: KALSHI MAPPING (тикер -> match_key -> odds_log) ----
 
 def _parse_kalshi_ticker(ticker: str):
-    ""r"^KXNBAGAME-YY MON DD <pair>-<side> -> (date_iso, pair, side) | None.
+    """^KXNBAGAME-YY MON DD <pair>-<side> -> (date_iso, pair, side) | None.
 
     side — три-код стороны, чья победа рынок. pair — 6 букв (два
     три-кода). date_iso = 20YY-MM-DD (ET-дата тикера). None — тикер
