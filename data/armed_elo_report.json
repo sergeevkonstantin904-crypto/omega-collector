@@ -1,0 +1,113 @@
+{
+  "n": 111,
+  "baseline_brier": 0.2259,
+  "brier_const_home": 0.2495,
+  "sweep_top5": [
+    {
+      "k": 48,
+      "hca": 50,
+      "brier_model": 0.2522
+    },
+    {
+      "k": 32,
+      "hca": 50,
+      "brier_model": 0.2524
+    },
+    {
+      "k": 24,
+      "hca": 50,
+      "brier_model": 0.2531
+    },
+    {
+      "k": 16,
+      "hca": 50,
+      "brier_model": 0.2543
+    },
+    {
+      "k": 8,
+      "hca": 50,
+      "brier_model": 0.256
+    }
+  ],
+  "best": {
+    "k": 48,
+    "hca": 50,
+    "brier_model": 0.2522
+  },
+  "overfit_note": "гиперпараметры выбраны на той же выборке (in-sample)",
+  "blend_top5": [
+    {
+      "w_model": 0.0,
+      "brier": 0.2259
+    },
+    {
+      "w_model": 0.1,
+      "brier": 0.2259
+    },
+    {
+      "w_model": 0.2,
+      "brier": 0.2266
+    },
+    {
+      "w_model": 0.3,
+      "brier": 0.2278
+    },
+    {
+      "w_model": 0.4,
+      "brier": 0.2296
+    }
+  ],
+  "best_blend": {
+    "w_model": 0.0,
+    "brier": 0.2259
+  },
+  "pure_implied_blend": {
+    "w_model": 0.0,
+    "brier": 0.2259
+  },
+  "verdict": "model adds no signal over implied",
+  "ratings_top5": [
+    [
+      "boston",
+      1617.8093425232732
+    ],
+    [
+      "dallas",
+      1599.2195092139161
+    ],
+    [
+      "san-antonio",
+      1577.3510918676375
+    ],
+    [
+      "sharlott",
+      1569.739373900027
+    ],
+    [
+      "mayami",
+      1563.477483385525
+    ]
+  ],
+  "ratings_bottom5": [
+    [
+      "miluoki",
+      1343.8919899277075
+    ],
+    [
+      "novyy-orlean",
+      1375.051682327294
+    ],
+    [
+      "klippers",
+      1405.5030664313458
+    ],
+    [
+      "filadelfiya",
+      1418.8623842495274
+    ],
+    [
+      "sakramento",
+      1444.2045465996337
+    ]
+  ]
+}
