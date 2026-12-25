@@ -33,6 +33,8 @@ jobs:
         run: python results_nba_load.py
       - name: Backfill ESPN closing lines (historical, state-tracked)
         run: python z2_backfill_espn.py
+      - name: Refresh schedule (21d horizon, full overwrite)
+        run: python3 -c "import run_collect; run_collect._refresh_schedule()"
       - name: Build armed universe
         run: python armed_prepare.py
       - name: Collect odds
