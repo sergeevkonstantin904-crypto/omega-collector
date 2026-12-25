@@ -548,6 +548,26 @@ def _schedule_rows() -> List[Dict]:
     return schema.load(SCHEDULE_PATH) if os.path.exists(SCHEDULE_PATH) else []
 
 
+def _nba_dates() -> List[str]:
+    """Даты окна, в которые есть НЕ-BBL матчи.
+
+    BBL-only даты не идут в espn/kalshi/polymarket дата-цикл:
+    их кэфы несёт только oddpapi-блок. Запасная логика «не-bbl»
+    вместо строгой проверки league=="nba" — на случай, если
+    ESPN-строки расписания несут league не строго "nba"."""
+    rows = schema.load(SCHEDULE_PATH) if os.path.exists(SCHEDULE_PATH) else []
+    nba, bbl = set(), set()
+    for r in rows:
+        d = odds_mod._date_iso(r.get("kickoff") or "")
+        if not d:
+            continue
+        if (r.get("league") or "").lower() == "bbl":
+            bbl.add(d)
+        else:
+            nba.add(d)
+    return sorted(nba - bbl)
+
+
 # ---- raw_tracker (fix4: троттлинг; fix7: чистка >7 дней) ----
 
 def _load_raw_tracker(now_epoch: float = None) -> Dict[str, str]:
@@ -1630,7 +1650,7 @@ def run_once() -> Dict:
     print(_sched_norm_line(sched_rows))
     if not dates:
         print("ODDS: no schedule dates")
-    for date in dates:
+    for date in _nba_dates():
         if _query_date(date, sched_rows, ts, stats, seen_ids, breakdown,
                        tracker, now_epoch):
             espn_ok = True
