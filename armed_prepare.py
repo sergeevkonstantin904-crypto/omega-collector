@@ -16,6 +16,8 @@
 #   match_key; хеш вычисляется на месте через
 #   core.odds.match_key_from_schedule_row(r).
 # v2.4 (2026-12-22): BACKFILL-JOIN — data/backfill_odds.jsonl добавлен
+# v3 (2026-12-25): side-aware join — обе стороны (home/away), open/close по ts тиков,
+#   pre-match фильтр ts<=kickoff, счётчики joined_full / post_kickoff_dropped.
 #   в ODDS_FILES. Причина: бэкфилл ESPN summary написал 372 тика
 #   (93 матча x 2 стороны x open/close) в отдельный файл, но armed
 #   его не читал — ARMED-JOIN остался 10 вместо ~93. closing_line
@@ -203,8 +205,7 @@ def load_links():
 
 
 def odds_index():
-    """Build slug_or_hash -> latest odds record. Diagnoses shape.
-    v2 (D5): тики сравниваются как datetime, не как строки.
+    """v3: side-aware multi-tick index: (hash, side) -> [ticks].
     v2.4: читает и backfill_odds.jsonl (BACKFILL-JOIN)."""
     idx = {}
     ok = no_id = 0
@@ -228,22 +229,24 @@ def odds_index():
             ts_dt = parse_ts(ts_raw)
             if ts_dt is None:
                 n_ts_bad += 1
-            else:
-                ts_formats.add("ISO-T" if "T" in str(ts_raw or "")
-                               else "other")
-            if ts_dt is None:
-                ts_dt = datetime.min.replace(tzinfo=timezone.utc)
-            cur = idx.get(h)
-            if cur is None or ts_dt >= cur[0]:   # ничья: позже по файлу, как v1
-                idx[h] = (ts_dt, r)
+                continue
+            ts_formats.add("ISO-T" if "T" in str(ts_raw or "") else "other")
+            idx.setdefault((h, r.get("side") or "unknown"), []).append((ts_dt, r))
     print(f"ARMED-ODDS: records_ok={ok} records_no_id={no_id} "
-          f"ts_unparseable={n_ts_bad}")
+          f"ts_unparseable={n_ts_bad} side_keys={len(idx)}")
     if len(ts_formats) > 1:
         print(f"ARMED-WARN ts-formats={sorted(ts_formats)} — в данных "
               f"несколько форматов тика, D5-фикс обрабатывает их корректно")
     if sample:
         print(f"ARMED-DEBUG odds record sample: {sample}")
     return idx
+
+
+def _slim_tick(rec):
+    return {"ts": rec.get("ts") or rec.get("tick"),
+            "odds": rec.get("odds"),
+            "source": rec.get("source"),
+            "price_class": rec.get("price_class")}
 
 
 def main():
@@ -276,33 +279,47 @@ def main():
     links, _n_links, _n_sched, _n_nok = load_links()
     idx = odds_index()
 
-    # two ways to join: direct slug key, or hash key resolved via links
+    # v3: side-aware — тики собираются по (slug, side); slug = links.get(h) or h
     by_slug = {}
-    for h, (ts, rec) in idx.items():
-        slug = links.get(h)
-        if slug:
-            cur = by_slug.get(slug)
-            if cur is None or ts >= cur[0]:
-                by_slug[slug] = (ts, rec)
-        else:
-            cur = by_slug.get(h)
-            if cur is None or ts >= cur[0]:
-                by_slug[h] = (ts, rec)
+    for (h, side), ticks in idx.items():
+        slug = links.get(h) or h
+        by_slug.setdefault(slug, {}).setdefault(side, []).extend(ticks)
     print(f"ARMED-LINKS: odds keys resolved to slugs={len(by_slug)} of {len(idx)}")
 
-    joined = 0
+    joined = joined_full = 0
     joined_by_league = {}
     unmatched_nba = 0
+    post_dropped = 0
     for u in universe:
         hit = by_slug.get(u["match_id"])
-        if hit:
-            u["odds"] = hit[1]
-            joined += 1
-            joined_by_league[u["league"]] = joined_by_league.get(u["league"], 0) + 1
-        elif u["league"] == "nba":
-            unmatched_nba += 1
+        if not hit:
+            if u["league"] == "nba":
+                unmatched_nba += 1
+            continue
+        ko = parse_ts(u.get("kickoff_utc"))
+        odds = {}
+        for side in ("home", "away"):
+            ticks = hit.get(side) or []
+            pre = [t for t in ticks if ko is None or t[0] <= ko]
+            post_dropped += len(ticks) - len(pre)
+            if not pre:
+                continue
+            pre.sort(key=lambda t: t[0])
+            odds[side] = {"open": _slim_tick(pre[0][1]),
+                          "close": _slim_tick(pre[-1][1])}
+        if not odds:
+            if u["league"] == "nba":
+                unmatched_nba += 1
+            continue
+        u["odds"] = odds
+        joined += 1
+        if len(odds) == 2:
+            joined_full += 1
+        joined_by_league[u["league"]] = joined_by_league.get(u["league"], 0) + 1
     print(f"ARMED-JOIN: joined={joined}/{len(universe)} "
-          f"by_league={json.dumps(joined_by_league, ensure_ascii=False)}")
+          f"joined_full={joined_full} "
+          f"by_league={json.dumps(joined_by_league, ensure_ascii=False)} "
+          f"post_kickoff_dropped={post_dropped}")
     if unmatched_nba:
         print(f"ARMED-WARN: nba_unmatched={unmatched_nba} — NBA-результаты "
               f"без кэфов (матч не был в окне сбора или odds нет)")
@@ -315,7 +332,8 @@ def main():
     with open(OUT, "w", encoding="utf-8") as f:
         for u in universe:
             f.write(json.dumps(u, ensure_ascii=False) + "\n")
-    print(f"ARMED-CHECK: universe={len(universe)} joined={joined} out={OUT}")
+    print(f"ARMED-CHECK: universe={len(universe)} joined={joined} joined_full={joined_full} "
+          f"post_kickoff_dropped={post_dropped} out={OUT}")
 
 
 if __name__ == "__main__":
