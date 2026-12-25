@@ -31,7 +31,7 @@ ESPN_HEADERS = {
     "Accept": "application/json,*/*;q=0.8",
     "Connection": "close",
 }
-RESULTS_DAYS = 12  # сегодня и 12 дней назад — перекрыть всё окно линков
+RESULTS_DAYS = 65  # v3.1: старт сезона 2026-10-22 — бэкфилл всей истории сезона (~450 матчей)
 
 TEAM_MAP = {
     "Atlanta Hawks": "atlanta", "Boston Celtics": "boston",
