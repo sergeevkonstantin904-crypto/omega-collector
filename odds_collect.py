@@ -1589,7 +1589,7 @@ def run_once() -> Dict:
                             printed_flags, schedule_dates):
             poly_ok = True
         breakdown["polymarket"] += stats["odds_absent"] - before3
-   before4 = stats["odds_absent"]
+    before4 = stats["odds_absent"]
     if _oddpapi_once(ts, stats, tracker, now_epoch):
         oddpapi_ok = True
     breakdown["oddpapi"] += stats["odds_absent"] - before4
