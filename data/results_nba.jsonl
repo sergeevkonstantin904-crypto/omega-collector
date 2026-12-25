@@ -448,3 +448,4 @@
 {"match_id": "nba-20261022-leykers-golden-steyt", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-10-22T02:00Z", "home": "leykers", "away": "golden-steyt", "home_goals": 127, "away_goals": 105}
 {"match_id": "nba-20261022-portlend-finiks", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-10-22T02:00Z", "home": "portlend", "away": "finiks", "home_goals": 124, "away_goals": 83}
 {"match_id": "nba-20261022-klippers-sakramento", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-10-22T02:30Z", "home": "klippers", "away": "sakramento", "home_goals": 121, "away_goals": 96}
+{"match_id": "nba-20261225-nyu-york-san-antonio", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-25T17:00Z", "home": "nyu-york", "away": "san-antonio", "home_goals": 91, "away_goals": 93}
