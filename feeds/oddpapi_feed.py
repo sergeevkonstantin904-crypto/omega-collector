@@ -313,6 +313,18 @@ def collect_oddpapi(
                     time.sleep(20)
                     continue
                 raise
+            except RuntimeError as exc:
+                msg = str(exc)
+                if ("OddsPapi HTTP 404" in msg
+                        or "OddsPapi HTTP 400" in msg):
+                    warnings.append(
+                        f"чанк {','.join(chunk)}: пустое окно — "
+                        f"{msg[:90]}")
+                    break
+                if "OddsPapi HTTP 429" in msg and attempt == 1:
+                    time.sleep(20)
+                    continue
+                raise
             except Exception:
                 if attempt == 1:
                     time.sleep(5)
