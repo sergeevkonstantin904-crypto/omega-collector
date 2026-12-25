@@ -251,7 +251,7 @@ Z2-patch (2026-12-21):
 Окно дат — по data/schedule.jsonl (уникальные даты kickoff).
 """
 from __future__ import annotations
-
+import hashlib
 import gzip
 import json
 import os
@@ -312,7 +312,13 @@ HEADERS = {
 
 ENABLE_KALSHI = os.environ.get("ENABLE_KALSHI", "1") not in ("0", "false", "False", "")
 ENABLE_POLYMARKET = os.environ.get("ENABLE_POLYMARKET", "1") not in ("0", "false", "False", "")
-
+ENABLE_ODDPAPI = os.environ.get("ENABLE_ODDPAPI", "1") not in ("0", "false", "False", "")
+ODDPAPI_TOURNAMENT_IDS = [x for x in os.environ.get(
+    "ODDPAPI_TOURNAMENT_IDS", "48539,44375,35416,30396,35494").split(",")
+    if x.strip()]
+ODDPAPI_BOOKS = [x for x in os.environ.get("ODDPAPI_BOOKS", "pinnacle").split(",")
+                 if x.strip()]
+ODDPAPI_DAILY_BUDGET = int(os.environ.get("ODDPAPI_DAILY_BUDGET", "240"))
 RAW_THROTTLE_SECONDS = 3600  # 1 раз в час на (source, date)
 RAW_TRACKER_MAX_AGE_DAYS = 7  # fix7: чистка записей старше 7 дней
 HEARTBEAT_ROTATE_LINES = 5000  # fix7: порог ротации heartbeat
@@ -1373,7 +1379,115 @@ def _heartbeat_month(path: str) -> str:
         pass
     return datetime.now(timezone.utc).strftime("%Y-%m")
 
+_ODDPAPI_MARKET_MAP = {"moneyline": "h2h", "total": "total", "spread": "spread"}
 
+
+def _oddpapi_quota_check(today: str) -> Dict:
+    """Дневной счётчик запросов OddsPapi: data/oddpapi_quota.json."""
+    qpath = os.path.join(DATA_DIR, "oddpapi_quota.json")
+    quota = {"date": today, "spent": 0}
+    try:
+        with open(qpath, encoding="utf-8") as fh:
+            saved = json.load(fh)
+        if isinstance(saved, dict) and saved.get("date") == today:
+            quota = saved
+    except (OSError, ValueError):
+        pass
+    return quota
+
+
+def _oddpapi_quota_save(quota: Dict) -> None:
+    qpath = os.path.join(DATA_DIR, "oddpapi_quota.json")
+    tmp = qpath + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(quota, fh, ensure_ascii=False, sort_keys=True)
+    os.replace(tmp, qpath)
+
+
+def _oddpapi_once(ts: str, stats: Dict, tracker: Dict[str, str],
+                  now_epoch: float) -> bool:
+    """OddsPapi prematch-батч. 1 запрос = (лиги) x (одна книга).
+
+    Возвращает True, если хотя бы одна книга вернула строки кэфов.
+    Graceful-фейл как у Kalshi: любая ошибка — odds_absent + health,
+    прогон не падает. Матч-линкинг отложен: в fixture нет имён команд
+    (только participant1Id/participant2Id), match_key синтетический.
+    """
+    if not ENABLE_ODDPAPI:
+        print("ODDPAPI: disabled")
+        return False
+    api_key = os.environ.get("ODDS_PAPI_API_KEY", "")
+    if not api_key:
+        stats["odds_absent"] += 1
+        print("ODDPAPI: no ODDS_PAPI_API_KEY")
+        return False
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    quota = _oddpapi_quota_check(today)
+    need = len(ODDPAPI_BOOKS)
+    if quota["spent"] + need > ODDPAPI_DAILY_BUDGET:
+        print("ODDPAPI: budget {0}+{1}>{2} — skip".format(
+            quota["spent"], need, ODDPAPI_DAILY_BUDGET))
+        return False
+    try:
+        from feeds.oddpapi_feed import collect_oddpapi
+    except Exception as exc:  # noqa: BLE001
+        stats["odds_absent"] += 1
+        print("ODDPAPI: import-failed {0!r}".format(exc))
+        return False
+    written = 0
+    for book in ODDPAPI_BOOKS:
+        _t0 = time.time()
+        try:
+            df = collect_oddpapi(api_key, ODDPAPI_TOURNAMENT_IDS,
+                                 bookmaker=book)
+        except Exception as exc:  # noqa: BLE001
+            _note_fetch("oddpapi", _t0, failed=True)
+            stats["odds_absent"] += 1
+            _health_once(HEALTH_PATH, {"event": "source_unavailable",
+                                       "parser": "odds_oddpapi",
+                                       "detail": "collect {0}: {1!r}".format(
+                                           book, exc)[:300]})
+            print("ODDPAPI {0}: fetch-failed {1!r}".format(book, exc))
+            continue
+        quota["spent"] += 1
+        _note_fetch("oddpapi", _t0)
+        if df.empty:
+            stats["odds_absent"] += 1
+            print("ODDPAPI {0}: odds_absent (0 rows)".format(book))
+            continue
+        for _, r in df.iterrows():
+            line = r["line"]
+            if line is not None and line == line:  # NaN-гвард
+                line_val = float(line)
+            else:
+                line_val = None
+            mk = hashlib.sha1(
+                ("oddpapi:" + str(r["fixture_id"])).encode("utf-8")
+            ).hexdigest()
+            row = {
+                "match_key": mk,
+                "ts": ts,
+                "source": "oddpapi",
+                "source_feed_id": "oddpapi:{0}:{1}".format(
+                    book, r["fixture_id"]),
+                "market": _ODDPAPI_MARKET_MAP[r["kind"]],
+                "odds": float(r["price"]),
+                "side": str(r["side"]),
+                "market_status": "suspended" if r["suspended"] else "open",
+                "betDelay": None,
+                "suspendReason": None,
+                "price_class": "observed",
+                "field_source": "api",
+                "schema_version": odds_mod.SCHEMA_VERSION,
+                "resolution_seconds": odds_mod.RESOLUTION_SECONDS,
+                "line": line_val,
+            }
+            odds_mod.append_odds(ODDS_PATH, row)
+            written += 1
+            stats["odds_rows"] += 1
+        print("ODDPAPI {0}: rows={1}".format(book, len(df)))
+    _oddpapi_quota_save(quota)
+    return written > 0
 def _heartbeat_rotate_if_needed(path: str) -> None:
     """fix7: при каждом запуске — если файл существует и число строк в
     нём превышает HEARTBEAT_ROTATE_LINES (5000): сжать текущий файл в
@@ -1440,9 +1554,9 @@ def run_once() -> Dict:
     now_epoch = t0
     ts = utcnow()
     tick = ts
-    stats = {"odds_rows": 0, "odds_absent": 0, "sources_ok": 0,
-             "sources_total": 3}
-    breakdown = {"espn": 0, "kalshi": 0, "polymarket": 0}
+     stats = {"odds_rows": 0, "odds_absent": 0, "sources_ok": 0,
+             "sources_total": 4}
+    breakdown = {"espn": 0, "kalshi": 0, "polymarket": 0, "oddpapi": 0}
     dates = _schedule_dates()
     schedule_dates = set(dates)
     sched_rows = _schedule_rows()
@@ -1452,6 +1566,7 @@ def run_once() -> Dict:
     espn_ok = False
     kalshi_ok = False
     poly_ok = False
+    oddpapi_ok = False
     printed_flags: Dict = {}
     print(_sched_norm_line(sched_rows))
     if not dates:
@@ -1474,7 +1589,12 @@ def run_once() -> Dict:
                             printed_flags, schedule_dates):
             poly_ok = True
         breakdown["polymarket"] += stats["odds_absent"] - before3
-    stats["sources_ok"] = int(espn_ok) + int(kalshi_ok) + int(poly_ok)
+   before4 = stats["odds_absent"]
+    if _oddpapi_once(ts, stats, tracker, now_epoch):
+        oddpapi_ok = True
+    breakdown["oddpapi"] += stats["odds_absent"] - before4
+    stats["sources_ok"] = (int(espn_ok) + int(kalshi_ok) + int(poly_ok)
+                           + int(oddpapi_ok))
     _save_raw_tracker(tracker)
     cycle_ms = int((time.time() - t0) * 1000)
     hb = odds_mod.heartbeat_row(
@@ -1483,7 +1603,7 @@ def run_once() -> Dict:
         clock_sanity_violations=0, cycle_duration_ms=cycle_ms)
     # Z2-patch: латентность/статус источников -> heartbeat
     src_hb = {}
-    for _src in ("espn", "kalshi", "polymarket"):
+    for _src in ("espn", "kalshi", "polymarket", "oddpapi"):
         _m = _SOURCE_METRICS.get(_src)
         if not _m or not _m["n"]:
             continue
@@ -1524,11 +1644,11 @@ def run_once() -> Dict:
     res["breakdown"] = breakdown
     res["summary"] = ("ODDS tick={0} matches={1} rows={2} absent={3} "
                       "sources_ok={4}/{5} absent_by_source=espn:{6}/"
-                      "kalshi:{7}/polymarket:{8}").format(
+                      "kalshi:{7}/polymarket:{8}/oddpapi:{9}").format(
         tick, matches_observed, stats["odds_rows"],
         stats["odds_absent"], stats["sources_ok"],
         stats["sources_total"], breakdown["espn"], breakdown["kalshi"],
-        breakdown["polymarket"])
+        breakdown["polymarket"], breakdown["oddpapi"])
     print(res["summary"])
     return res
 
