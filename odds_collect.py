@@ -1446,7 +1446,9 @@ def _oddpapi_once(ts: str, stats: Dict, tracker: Dict[str, str],
         return False
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     quota = _oddpapi_quota_check(today)
-    need = len(ODDPAPI_BOOKS)
+    # batch-прот-зал: 1 запрос = чанк из <=5 лиг на одну книгу
+    _papi_chunks = (len(ODDPAPI_TOURNAMENT_IDS) + 4) // 5
+    need = len(ODDPAPI_BOOKS) * max(1, _papi_chunks)
     if quota["spent"] + need > ODDPAPI_DAILY_BUDGET:
         print("ODDPAPI: budget {0}+{1}>{2} — skip".format(
             quota["spent"], need, ODDPAPI_DAILY_BUDGET))
