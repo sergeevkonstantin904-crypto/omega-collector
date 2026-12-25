@@ -55,7 +55,7 @@ SCHEDULE_HEADERS = {
 # матчи ET-даты D лежат в UTC D+1, поэтому окно today..+7 покрывало
 # только до ~UTC D+8; крайние матчи уходили в UNLINKED (лог cron-odds:
 # "ESPN 2026-12-30 ... UNLINKED"). today..+9 закрывает ET-хвост.
-SCHEDULE_DAYS_AHEAD = 9
+SCHEDULE_DAYS_AHEAD = 21
 FIXTURE_DIR = os.path.join(BASE, "fixtures")
 
 FIXTURE_SOURCE = {
