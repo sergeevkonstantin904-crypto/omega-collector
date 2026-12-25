@@ -52,6 +52,7 @@ import os
 import re
 import sys
 import urllib.error
+import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -261,34 +262,73 @@ def collect_oddpapi(
     bookmaker: str = "pinnacle",
     min_limit: float = 20.0,
     only_active: bool = True,
+    batch_size: int = 5,
 ):
     """Батч-забор prematch-кэфов по списку лиг для ОДНОЙ книги.
 
     Квота: 1 запрос = (список лиг) x (одна книга). API требует ровно одну
     книгу в параметре bookmaker (замер 25.12: без него — 400
     INVALID_PARAMETER). N книг = N отдельных запросов.
+
+    Лимит эндпоинта (замер 25.12): максимум 5 tournamentIds в одном
+    запросе (6-й id — 400 Bad Request). Список лиг режется на чанки по
+    batch_size=5, каждый чанк — отдельный запрос. HTTP 400/404 по чанку
+    трактуется как пустое окно (нет fixture с кэфами): предупреждение и
+    продолжение — чанк не убивает весь прогон (G2-гард уровня чанка).
     """
     if not api_key:
         raise ValueError("G1: нет ODDS_PAPI_API_KEY — ключ только через env")
     if not bookmaker or not str(bookmaker).strip():
         raise ValueError("G1: bookmaker обязателен — API требует ровно одну книгу")
+    if batch_size < 1:
+        raise ValueError("G1: batch_size >= 1")
     ids = _require_tournament_ids(tournament_ids)
 
-    params: Dict[str, str] = {
-        "apiKey": api_key,
-        "tournamentIds": ",".join(ids),
-        "bookmaker": str(bookmaker).strip(),
-    }
-    url = f"{API_BASE}/odds-by-tournaments?{urllib.parse.urlencode(params)}"
-    payload = _unwrap(_http_get_json(url))
+    chunks = [ids[i:i + batch_size] for i in range(0, len(ids), batch_size)]
+    if len(chunks) > 1:
+        print(f"[oddpapi] {len(ids)} лиг -> {len(chunks)} чанков по {batch_size}",
+              file=sys.stderr)
 
     warnings: List[str] = []
-    if isinstance(payload, dict):
-        fixtures = [payload]
-    elif isinstance(payload, list):
-        fixtures = [f for f in payload if isinstance(f, dict) and "fixtureId" in f]
-    else:
-        raise RuntimeError(f"G3: неожиданный тип ответа: {type(payload).__name__}")
+    fixtures: List[Dict[str, Any]] = []
+    for chunk in chunks:
+        params: Dict[str, str] = {
+            "apiKey": api_key,
+            "tournamentIds": ",".join(chunk),
+            "bookmaker": str(bookmaker).strip(),
+        }
+        url = f"{API_BASE}/odds-by-tournaments?{urllib.parse.urlencode(params)}"
+        payload = None
+        for attempt in (1, 2):
+            try:
+                payload = _unwrap(_http_get_json(url))
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code in (400, 404):
+                    warnings.append(
+                        f"чанк {','.join(chunk)}: HTTP {exc.code} — "
+                        f"пустое окно, пропущен")
+                    break
+                if exc.code == 429 and attempt == 1:
+                    time.sleep(20)
+                    continue
+                raise
+            except Exception:
+                if attempt == 1:
+                    time.sleep(5)
+                    continue
+                raise
+        if payload is None:
+            continue
+        if isinstance(payload, dict):
+            fixtures.append(payload)
+        elif isinstance(payload, list):
+            fixtures.extend(
+                f for f in payload
+                if isinstance(f, dict) and "fixtureId" in f)
+        else:
+            raise RuntimeError(
+                f"G3: неожиданный тип ответа: {type(payload).__name__}")
 
     rows: List[Dict[str, Any]] = []
     for fx in fixtures:

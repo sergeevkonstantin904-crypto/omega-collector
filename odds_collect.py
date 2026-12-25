@@ -314,7 +314,7 @@ ENABLE_KALSHI = os.environ.get("ENABLE_KALSHI", "1") not in ("0", "false", "Fals
 ENABLE_POLYMARKET = os.environ.get("ENABLE_POLYMARKET", "1") not in ("0", "false", "False", "")
 ENABLE_ODDPAPI = os.environ.get("ENABLE_ODDPAPI", "1") not in ("0", "false", "False", "")
 ODDPAPI_TOURNAMENT_IDS = [x for x in os.environ.get(
-    "ODDPAPI_TOURNAMENT_IDS", "48539,44375,35416,30396,35494").split(",")
+    "ODDPAPI_TOURNAMENT_IDS", "132,48539,44375,35416,30396,35494").split(",")
     if x.strip()]
 ODDPAPI_BOOKS = [x for x in os.environ.get("ODDPAPI_BOOKS", "pinnacle").split(",")
                  if x.strip()]
