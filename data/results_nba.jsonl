@@ -449,3 +449,5 @@
 {"match_id": "nba-20261022-portlend-finiks", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-10-22T02:00Z", "home": "portlend", "away": "finiks", "home_goals": 124, "away_goals": 83}
 {"match_id": "nba-20261022-klippers-sakramento", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-10-22T02:30Z", "home": "klippers", "away": "sakramento", "home_goals": 121, "away_goals": 96}
 {"match_id": "nba-20261225-nyu-york-san-antonio", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-25T17:00Z", "home": "nyu-york", "away": "san-antonio", "home_goals": 91, "away_goals": 93}
+{"match_id": "nba-20261225-boston-mayami", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-25T19:30Z", "home": "boston", "away": "mayami", "home_goals": 131, "away_goals": 85}
+{"match_id": "nba-20261225-leykers-filadelfiya", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-25T22:00Z", "home": "leykers", "away": "filadelfiya", "home_goals": 104, "away_goals": 126}
