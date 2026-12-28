@@ -1889,7 +1889,7 @@ def run_once() -> Dict:
               "status={4}".format(_src, _mean_ms, int(_m["n"]),
                                   int(_m["fail"]), _st))
         if _st == "down":
-            _health_once(HEALTH_PATH, {"event": "source_degraded",
+            _health_once(HEALTH_PATH, {"event": "source_unavailable",
                                        "parser": "odds_" + _src,
                                        "detail": "all calls failed"})
     if src_hb:
