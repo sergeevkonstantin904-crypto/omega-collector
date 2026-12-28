@@ -19,8 +19,6 @@ jobs:
       ODDS_PAPI_API_KEY: ${{ secrets.ODDS_PAPI_API_KEY }}
     steps:
       - uses: actions/checkout@v4
-      - name: Debug secret length (temporary)
-        run: echo "secret_len=${#ODDS_PAPI_API_KEY}"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
