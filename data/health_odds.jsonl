@@ -33,5 +33,5 @@
 {"count": 1, "detail": "fetch 2027-02-20: URLError(ConnectionResetError(104, 'Connection reset by peer'))", "event": "source_unavailable", "parser": "odds_kalshi", "ts": "2026-12-25T05:00:18Z"}
 {"count": 1, "detail": "fetch 2027-02-21: URLError(ConnectionResetError(104, 'Connection reset by peer'))", "event": "source_unavailable", "parser": "odds_kalshi", "ts": "2026-12-25T05:00:19Z"}
 {"count": 1, "detail": "fetch 2027-03-19: URLError(ConnectionResetError(104, 'Connection reset by peer'))", "event": "source_unavailable", "parser": "odds_kalshi", "ts": "2026-12-25T05:00:33Z"}
-{"count": 2, "detail": "collect pinnacle: RuntimeError('OddsPapi HTTP 401: {\"error\":{\"message\":\"Invalid API key\",\"code\":\"INVALID_API_KEY\",\"details\":\"The provided API key is invalid or does not exist.\"}}')", "event": "source_unavailable", "parser": "odds_oddpapi", "ts": "2026-12-28T05:56:32Z"}
-{"count": 2, "detail": "all calls failed", "event": "source_unavailable", "parser": "odds_oddpapi", "ts": "2026-12-28T05:56:32Z"}
+{"count": 3, "detail": "collect pinnacle: RuntimeError('OddsPapi HTTP 401: {\"error\":{\"message\":\"Invalid API key\",\"code\":\"INVALID_API_KEY\",\"details\":\"The provided API key is invalid or does not exist.\"}}')", "event": "source_unavailable", "parser": "odds_oddpapi", "ts": "2026-12-28T05:56:32Z"}
+{"count": 3, "detail": "all calls failed", "event": "source_unavailable", "parser": "odds_oddpapi", "ts": "2026-12-28T05:56:32Z"}
