@@ -462,3 +462,11 @@
 {"match_id": "nba-20261227-dallas-finiks", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-27T01:00Z", "home": "dallas", "away": "finiks", "home_goals": 117, "away_goals": 109}
 {"match_id": "nba-20261227-klippers-memfis", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-27T03:30Z", "home": "klippers", "away": "memfis", "home_goals": 100, "away_goals": 122}
 {"match_id": "nba-20261227-khyuston-oklakhoma", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-27T20:30Z", "home": "khyuston", "away": "oklakhoma", "home_goals": 102, "away_goals": 119}
+{"match_id": "nba-20261227-klivlend-vashington", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-27T23:00Z", "home": "klivlend", "away": "vashington", "home_goals": 123, "away_goals": 104}
+{"match_id": "nba-20261227-mayami-sharlott", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-27T23:00Z", "home": "mayami", "away": "sharlott", "home_goals": 123, "away_goals": 129}
+{"match_id": "nba-20261227-nyu-york-bruklin", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-27T23:00Z", "home": "nyu-york", "away": "bruklin", "home_goals": 115, "away_goals": 106}
+{"match_id": "nba-20261227-orlando-miluoki", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-27T23:00Z", "home": "orlando", "away": "miluoki", "home_goals": 113, "away_goals": 92}
+{"match_id": "nba-20261227-sakramento-yuta", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-27T23:00Z", "home": "sakramento", "away": "yuta", "home_goals": 117, "away_goals": 122}
+{"match_id": "nba-20261228-detroyt-portlend", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-28T00:00Z", "home": "detroyt", "away": "portlend", "home_goals": 104, "away_goals": 97}
+{"match_id": "nba-20261228-san-antonio-atlanta", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-28T00:00Z", "home": "san-antonio", "away": "atlanta", "home_goals": 132, "away_goals": 96}
+{"match_id": "nba-20261228-denver-indiana", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-28T01:00Z", "home": "denver", "away": "indiana", "home_goals": 125, "away_goals": 102}
