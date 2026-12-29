@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""E1 probe: глубина ESPN scoreboard/pickcenter для завершённых матчей NBA.
+"""E1 probe: depth of ESPN scoreboard/pickcenter for completed NBA games.
 
-Сезоны: 2021/22, 2023/24, 2025/26 (канва E1) + текущий 2026/27 (частичный, до сегодня).
-Сэмплирование: каждый 7-й день сезона + первый и последний день сезона.
-Для каждой даты: число events/completed в scoreboard; для каждой даты с completed>0 —
-pickcenter из summary первого события (есть/нет, длина).
-Отчёт: data/probe_espn_depth.jsonl (append, по сезону + ошибки) + SUMMARY в stdout.
-Запуск: python3 probe_espn_depth.py [--full]   # --full: ежедневный перебор вместо недельного
+Seasons: 2021/22, 2023/24, 2025/26 (canva E1) + current 2026/27 (partial).
+Sampling: every 7th day of season + first/last day. --full = daily sweep.
+Per date: events/completed counts from scoreboard; if completed>0,
+pickcenter from first event summary (present/absent, length).
+Report: data/probe_espn_depth.jsonl (append) + SUMMARY to stdout.
 """
 import json, sys, time, urllib.request
 from datetime import date, timedelta
@@ -16,7 +15,7 @@ SEASONS = [
     ("2021/22", date(2021, 10, 19), date(2022, 4, 10)),
     ("2023/24", date(2023, 10, 24), date(2024, 4, 14)),
     ("2025/26", date(2025, 10, 21), date(2026, 4, 12)),
-    ("2026/27", date(2026, 10, 21), date.today()),  # текущий — частичный по построению
+    ("2026/27", date(2026, 10, 21), date.today()),
 ]
 BASE_SB = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={d}"
 BASE_SUM = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event={eid}"
@@ -90,7 +89,9 @@ def main():
     with out.open("a", encoding="utf-8") as f:
         for rec in report:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    print(f"E1-DEPTH-SUMMARY: seasons=4 mode={'full' if full else 'weekly'} errors={len(report)}")
+    print(f"E1-DEPTH-SUMMARY: seasons=4 mode={'full' if full else 'weekly'} "
+      f"errors={sum(1 for r in report if 'error' in r)} "
+      f"markers={sum(1 for r in report if r.get('marker'))}")
 
 if __name__ == "__main__":
     main()

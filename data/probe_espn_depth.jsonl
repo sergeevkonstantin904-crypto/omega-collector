@@ -1,0 +1,4 @@
+{"marker": "E1-DEPTH", "season": "2021/22", "mode": "weekly", "dates": 26, "with_events": 25, "events": 146, "completed": 144, "first": "20211019", "last": "20220410", "pickcenter_checks": 25, "pickcenter_hits": 25, "pickcenter_max_len": 2}
+{"marker": "E1-DEPTH", "season": "2023/24", "mode": "weekly", "dates": 26, "with_events": 24, "events": 159, "completed": 159, "first": "20231024", "last": "20240414", "pickcenter_checks": 24, "pickcenter_hits": 0, "pickcenter_max_len": 0}
+{"marker": "E1-DEPTH", "season": "2025/26", "mode": "weekly", "dates": 26, "with_events": 25, "events": 172, "completed": 172, "first": "20251021", "last": "20260412", "pickcenter_checks": 25, "pickcenter_hits": 20, "pickcenter_max_len": 1}
+{"marker": "E1-DEPTH", "season": "2026/27", "mode": "weekly", "dates": 11, "with_events": 10, "events": 116, "completed": 107, "first": "20261021", "last": "20261229", "pickcenter_checks": 9, "pickcenter_hits": 9, "pickcenter_max_len": 1}
