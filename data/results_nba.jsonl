@@ -475,3 +475,5 @@
 {"match_id": "nba-20261228-leykers-memfis", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-28T02:00Z", "home": "leykers", "away": "memfis", "home_goals": 110, "away_goals": 98}
 {"match_id": "nba-20261229-toronto-novyy-orlean", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-29T00:30Z", "home": "toronto", "away": "novyy-orlean", "home_goals": 108, "away_goals": 95}
 {"match_id": "nba-20261229-boston-klivlend", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-29T01:00Z", "home": "boston", "away": "klivlend", "home_goals": 134, "away_goals": 120}
+{"match_id": "nba-20261229-finiks-golden-steyt", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-29T02:00Z", "home": "finiks", "away": "golden-steyt", "home_goals": 110, "away_goals": 107}
+{"match_id": "nba-20261229-denver-minnesota", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-29T03:30Z", "home": "denver", "away": "minnesota", "home_goals": 101, "away_goals": 113}
