@@ -487,3 +487,8 @@
 {"match_id": "nba-20261230-sakramento-filadelfiya", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-30T03:00Z", "home": "sakramento", "away": "filadelfiya", "home_goals": 85, "away_goals": 128}
 {"match_id": "nba-20261230-leykers-khyuston", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-30T03:30Z", "home": "leykers", "away": "khyuston", "home_goals": 131, "away_goals": 113}
 {"match_id": "nba-20261231-detroyt-novyy-orlean", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-31T00:00Z", "home": "detroyt", "away": "novyy-orlean", "home_goals": 115, "away_goals": 97}
+{"match_id": "nba-20261231-toronto-vashington", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-31T00:30Z", "home": "toronto", "away": "vashington", "home_goals": 113, "away_goals": 100}
+{"match_id": "nba-20261231-chikago-boston", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-31T01:00Z", "home": "chikago", "away": "boston", "home_goals": 100, "away_goals": 115}
+{"match_id": "nba-20261231-finiks-filadelfiya", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-31T02:00Z", "home": "finiks", "away": "filadelfiya", "home_goals": 123, "away_goals": 117}
+{"match_id": "nba-20261231-yuta-nyu-york", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-31T02:00Z", "home": "yuta", "away": "nyu-york", "home_goals": 111, "away_goals": 115}
+{"match_id": "nba-20261231-golden-steyt-khyuston", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-31T03:00Z", "home": "golden-steyt", "away": "khyuston", "home_goals": 106, "away_goals": 105}
