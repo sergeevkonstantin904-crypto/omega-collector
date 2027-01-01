@@ -496,3 +496,7 @@
 {"match_id": "nba-20261231-atlanta-miluoki", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-31T20:00Z", "home": "atlanta", "away": "miluoki", "home_goals": 128, "away_goals": 111}
 {"match_id": "nba-20261231-klivlend-klippers", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-31T20:00Z", "home": "klivlend", "away": "klippers", "home_goals": 135, "away_goals": 123}
 {"match_id": "nba-20261231-indiana-orlando", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-31T20:00Z", "home": "indiana", "away": "orlando", "home_goals": 110, "away_goals": 135}
+{"match_id": "nba-20261231-minnesota-denver", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-31T21:00Z", "home": "minnesota", "away": "denver", "home_goals": 114, "away_goals": 123}
+{"match_id": "nba-20261231-sakramento-bruklin", "league": "nba", "season": "2026-27", "kickoff_utc": "2026-12-31T23:00Z", "home": "sakramento", "away": "bruklin", "home_goals": 105, "away_goals": 129}
+{"match_id": "nba-20270101-novyy-orlean-leykers", "league": "nba", "season": "2026-27", "kickoff_utc": "2027-01-01T01:00Z", "home": "novyy-orlean", "away": "leykers", "home_goals": 111, "away_goals": 116}
+{"match_id": "nba-20270101-oklakhoma-mayami", "league": "nba", "season": "2026-27", "kickoff_utc": "2027-01-01T01:00Z", "home": "oklakhoma", "away": "mayami", "home_goals": 114, "away_goals": 109}
